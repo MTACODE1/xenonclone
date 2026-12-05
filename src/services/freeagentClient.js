@@ -135,7 +135,11 @@ function withTimeout(promise, ms) {
 async function apiCall(companyId, path, { params } = {}, retries = 6) {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const accessToken = await getValidAccessToken(companyId);
+      // A client added through the practice login ("fap-<subdomain>") uses the practice's token and
+      // names itself with X-Subdomain (freeagentPractice.js); any other company is as before.
+      const practice = String(companyId).startsWith('fap-')
+        ? await require('./freeagentPractice').requestAuthFor(companyId) : null;
+      const accessToken = practice ? practice.accessToken : await getValidAccessToken(companyId);
       const url = new URL(`${freeAgentHost()}${path}`);
       for (const [key, value] of Object.entries(params || {})) {
         if (value != null) url.searchParams.set(key, value);
@@ -145,6 +149,7 @@ async function apiCall(companyId, path, { params } = {}, retries = 6) {
           Authorization: `Bearer ${accessToken}`,
           'User-Agent': process.env.FREEAGENT_USER_AGENT,
           'X-Api-Version': process.env.FREEAGENT_API_VERSION,
+          ...(practice ? practice.headers : {}),
         },
       }), API_CALL_TIMEOUT_MS);
       if (TRANSIENT_STATUS_CODES.has(response.status)) {
