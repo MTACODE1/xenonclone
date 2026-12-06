@@ -440,6 +440,16 @@ test('Inactive Contacts: a contact seen only on a bank account transaction (a pa
   assert.deepEqual(rows.map(r => r.id), ['v-none']);
 });
 
+test('Tax Review by Code: the "By emirate" split nets a negative line, as the row does', () => {
+  const { byType } = run({ invoices: [
+    invoice('e1', '2026-08-01', 'c1', [line('a-sales', 1000, { tax: 't-std', pct: 5, taxAmount: 50 }), line('a-sales', -200, { tax: 't-std', pct: 5, taxAmount: -10 })], { place_of_supply: 'DU' }),
+  ] });
+  const std = counted(byType.tax_review_by_code).find(r => r.accountName === 'Sales' && r.accountCode === 'Standard Rate');
+  assert.equal(std.amount, 800);
+  assert.match(std.description, /net AED 800\.00, VAT AED 40\.00/);
+  assert.match(std.description, /By emirate: DU AED 800\.00/);
+});
+
 // ---------------- tax review and thresholds ----------------
 
 test('Tax Review by Code (UAE): split by side and treatment, emirates shown, the three review flags raised', () => {

@@ -893,7 +893,8 @@ function runZohoChecks({
           if (pct === 5 && line.taxType && line.taxType !== 'NONE') {
             if (!doc.placeOfSupply) group.flags.add('Standard-rated sales with no place of supply (emirate) on the invoice');
             const emirate = doc.placeOfSupply || 'not set';
-            group.emirates.set(emirate, (group.emirates.get(emirate) || 0) + Math.abs(net));
+            // Signed, as the row's net: a negative line (a fee taken off the sale) reduces its emirate too.
+            group.emirates.set(emirate, (group.emirates.get(emirate) || 0) + net);
           }
           if (pct === 0 && line.taxType && line.taxType !== 'NONE' && lower(doc.taxTreatment) === 'vat_registered') {
             group.flags.add('Zero-rated sales to a UAE VAT-registered customer (domestic: zero rate is unusual)');
@@ -933,12 +934,12 @@ function runZohoChecks({
         const flags = [...group.flags];
         const bySide = isUae ? `${group.side === 'sales' ? 'Sales' : group.side === 'purchases' ? 'Purchases' : 'Journals'}: ` : '';
         const emirates = group.emirates.size > 1 || (group.emirates.size === 1 && !group.emirates.has('not set'))
-          ? ` By emirate: ${[...group.emirates].map(([e, v]) => `${e} ${unit}${v.toFixed(2)}`).join(', ')}.` : '';
+          ? ` By emirate: ${[...group.emirates].map(([e, v]) => `${e} ${unit}${round2(v).toFixed(2)}`).join(', ')}.` : '';
         return {
           documentId: `tax-code:${group.key}`, number: null, date: null, source: 'tax_review',
           accountCode: group.label + (group.reverse ? ' (reverse charge)' : '') + (group.deductionAccount ? ` - deducted on invoices (${group.deductionAccount})` : ''),
           accountName: bySide ? bySide.slice(0, -2) : group.label,
-          description: `${bySide}${group.deductionAccount ? `deductions on sales invoices posted to ${group.deductionAccount}: ` : ''}${group.count} line(s), net ${unit}${group.net.toFixed(2)}, VAT ${unit}${group.tax.toFixed(2)}.${emirates}${flags.length ? ` Review: ${flags.join('; ')}.` : ''}`,
+          description: `${bySide}${group.deductionAccount ? `deductions on sales invoices posted to ${group.deductionAccount}: ` : ''}${group.count} line(s), net ${unit}${round2(group.net).toFixed(2)}, VAT ${unit}${round2(group.tax).toFixed(2)}.${emirates}${flags.length ? ` Review: ${flags.join('; ')}.` : ''}`,
           amount: round2(group.net), lineCount: group.count, taxAmount: round2(group.tax),
           ...(flags.length ? { level: 'review', rule: 'uae_tax_treatment_review' } : {}),
         };
