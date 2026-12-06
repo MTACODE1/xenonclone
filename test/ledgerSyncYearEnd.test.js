@@ -8,13 +8,14 @@ const path = require('path');
 
 const saved = [];
 let cachedRows = [{ cached: true }];
+let storedYearEnd = {};
 let failSave = false;
 const stub = (relative, exports) => {
   const file = require.resolve(relative);
   require.cache[file] = { id: file, filename: file, loaded: true, exports };
 };
 stub('../src/db/queries', {
-  getOrganisationByFreeAgentCompanyId: async id => ({ id: 77, name: 'Made Up FZ LLC', freeagent_company_id: id }),
+  getOrganisationByFreeAgentCompanyId: async id => ({ id: 77, name: 'Made Up FZ LLC', freeagent_company_id: id, ...storedYearEnd }),
   upsertFreeAgentOrganisation: async () => {},
   markOrganisationDisconnectedByFreeAgentCompany: async () => {},
   mergeEntityCacheAsync: async () => {},
@@ -106,4 +107,13 @@ test('the provider is handed the cached opening balances, so a failed read can k
     assert.equal(typeof fetchOptions.cachedOpeningBalances, 'function');
     assert.deepEqual((await fetchOptions.cachedOpeningBalances()).map(doc => doc.invoiceID), ['ob-1', 'bill-ob-2']);
   } finally { cachedRows = [{ cached: true }]; }
+});
+
+test('a period worked out again from the cache uses the year end saved on the client, not 31/03', async () => {
+  storedYearEnd = { financial_year_end_day: 31, financial_year_end_month: 12 };
+  try {
+    await syncLedgerOrganisation('zoho-600000001', null, { cacheOnly: true, period: { type: 'current_fy' }, asOf: '2026-12-06' });
+    assert.equal(seenPeriod.start, '2026-01-01');
+    assert.equal(seenPeriod.end, '2026-12-06');
+  } finally { storedYearEnd = {}; }
 });

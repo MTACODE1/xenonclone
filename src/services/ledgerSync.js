@@ -91,8 +91,11 @@ async function runLedgerSync(key, identifier, org, progressCallback, options) {
   const period = resolvePeriod(options.period || {}, {
     lockDate: info.lockDate || null,
     ledgerName: label,
-    financialYearEndDay: info.financialYearEndDay,
-    financialYearEndMonth: info.financialYearEndMonth,
+    // A cache-only run (a period worked out again) reads no company settings: the year end saved on the client by
+    // the last sync is used, else the financial years were taken to end in March (one client: "Year ended
+    // 31/12/2026" was worked out from 1 April).
+    financialYearEndDay: info.financialYearEndDay ?? org?.financial_year_end_day ?? undefined,
+    financialYearEndMonth: info.financialYearEndMonth ?? org?.financial_year_end_month ?? undefined,
     asOf: options.asOf,
   });
 
