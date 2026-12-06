@@ -22,6 +22,7 @@ stub('../src/db/queries', {
   getCachedEntitiesAsync: async () => cachedRows,
   createSyncRun: async () => 501,
   finishSyncRun: async () => {},
+  getReviewFrom: org => ({ date: (org && org.lock_date) || null, source: org && org.lock_date ? 'lock_date' : null }),
   updateOrganisationAccountingSettings: async (orgId, data) => {
     if (failSave) throw new Error('database unavailable');
     saved.push({ orgId, ...data });

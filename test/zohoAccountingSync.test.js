@@ -188,3 +188,29 @@ test('a cache-only recalculation works for a client with no credit notes (an emp
   assert.equal(requests.length, 0);
   assert.ok(given && Array.isArray(given.invoices) && given.invoices.length > 0, 'the checks ran on the stored invoices');
 });
+
+test('a period view is only ever worked out from stored data (never a live read)', async () => {
+  requests = [];
+  await assert.rejects(syncLedgerOrganisation('zoho-600000009', null, { view: true, period: { type: 'previous_month' } }),
+    /full recalculation from stored data/);
+  await assert.rejects(syncLedgerOrganisation('zoho-600000009', null, { view: true, cacheOnly: true, checkType: 'undocumented_bills', period: { type: 'previous_month' } }),
+    /full recalculation from stored data/);
+  assert.equal(requests.length, 0);
+  given = null;
+  await syncLedgerOrganisation('zoho-600000009', null, { view: true, cacheOnly: true, period: { type: 'previous_month' } });
+  assert.equal(requests.length, 0);
+  assert.equal(given.options.view, true, 'the checks are told it is a view');
+});
+
+test('a cache-only run starts "Since lock date" at the stored lock date, as the client page does, and keeps it', async () => {
+  ORG_ROW.lock_date = '2026-03-31';
+  try {
+    given = null;
+    await syncLedgerOrganisation('zoho-600000009', null, { view: true, cacheOnly: true, period: { type: 'since_lock_date' } });
+    assert.equal(given.period.start, '2026-03-31');
+    assert.match(given.period.key, /^since_lock_date:2026-03-31:/);
+    assert.equal(given.lockDate, '2026-03-31', 'the stored lock date is kept, not cleared');
+  } finally {
+    delete ORG_ROW.lock_date;
+  }
+});

@@ -8,7 +8,7 @@ const {
   getOrganisationByTenantId, getIssuesForOrg, getIssueByCheckType, updateOrganisationMeta,
   updateOrganisationSupplierPatternLookback,
   updateOrganisationCheckConfig,
-  getTransactionCountsForOrg, getTransactionActivityForOrg, getBankReconciliationForOrg,
+  getTransactionCountsForOrg, getTransactionCountsForViewRun, getTransactionActivityForOrg, getBankReconciliationForOrg,
   getPeriodView, getIssuesForView, getIssueByCheckTypeForView, getScoringObservationsForRun, updateStatementBalance,
   getExcludedBankAccountIds, setBankAccountExcluded, getLatestStatementImportsForOrg,
   getExpenseAccountsForOrg, getAccountCheckConfigurationForOrg,
@@ -29,7 +29,10 @@ const {
 const { syncOrganisation, CHECK_DEFINITIONS } = require('../services/xeroSync');
 const { xeroLinks } = require('../services/xeroLinks');
 const { formatTurnoverGbp, groupSupplierTransactions } = require('../services/checkPresentation');
-const { syncNonXeroOrganisation, ledgerLabel } = require('../services/ledgers');
+const { syncNonXeroOrganisation, ledgerLabel, ledgerOfIdentifier } = require('../services/ledgers');
+// Clients whose other periods are worked out as a VIEW beside their normal results: Xero, and the QuickBooks and Zoho
+// clients (kept in freeagent_company_id with a "qbo-"/"zoho-" prefix). A FreeAgent client still has none.
+const supportsPeriodViews = org => !org.freeagent_company_id || Boolean(ledgerOfIdentifier(org.freeagent_company_id));
 const { CASH_HEALTH_CATEGORIES, syncInsight } = require('../services/insightSync');
 const { resolveCheckDisplayStatus, isCapitalDefaultAccount, NON_SCORED_CHECKS } = require('../services/checkRules');
 const { calculateScoreBreakdown } = require('../services/scoreProfile');
@@ -119,7 +122,7 @@ function insightDateFrom(value) {
 function periodViewFor(org, query = {}) {
   const selectedPeriod = selectedPeriodFor(org, query);
   const isOtherPeriod = !isNormalPeriod(org, selectedPeriod);
-  const view = isOtherPeriod && !org.freeagent_company_id ? getPeriodView(org.id, selectedPeriod.key) : null;
+  const view = isOtherPeriod && supportsPeriodViews(org) ? getPeriodView(org.id, selectedPeriod.key) : null;
   return { selectedPeriod, isOtherPeriod, view };
 }
 // Never lets a bad period in a link or form break a check page: falls back to the normal results.
@@ -227,8 +230,13 @@ function clientViewData(liveOrg, query = {}, clientCurrency = 'GBP', zohoCopy = 
     isStale: !org.last_successful_sync_at ||
       Date.now() - new Date(org.last_successful_sync_at).getTime() > 36 * 60 * 60 * 1000,
     // Any period, added up from the per-day figures; the last sync's stored totals only if there are none yet.
-    txCounts: getTransactionActivityForOrg(org.id, selectedPeriod)
-      || getTransactionCountsForOrg(org.id, selectedPeriod.type, selectedPeriod.start, selectedPeriod.end),
+    // A QuickBooks or Zoho period view also falls back to the counts its own run staged (they have no per-day figures).
+    txCounts: view && ledgerOfIdentifier(org.freeagent_company_id)
+      ? (getTransactionActivityForOrg(org.id, selectedPeriod)
+        || getTransactionCountsForOrg(org.id, selectedPeriod.type, selectedPeriod.start, selectedPeriod.end)
+        || getTransactionCountsForViewRun(org.id, view.runId))
+      : getTransactionActivityForOrg(org.id, selectedPeriod)
+        || getTransactionCountsForOrg(org.id, selectedPeriod.type, selectedPeriod.start, selectedPeriod.end),
     bankReconciliation: getBankReconciliationForOrg(org.id),
     excludedBankAccountIds: getExcludedBankAccountIds(org.id),
     statementImports: getStatementImportsForOrg(org.id),
@@ -1014,13 +1022,16 @@ router.post('/:tenantId/sync', verifyCsrf, async (req, res) => {
   const cacheOnly = await canRecalculateFromStoredData(org, resolvedPeriod);
   // A period other than the client's normal one is worked out as a VIEW: from stored data, kept beside the
   // normal results and never replacing them. (Before this, it replaced the client's results until the next
-  // nightly sync.) FreeAgent clients, and a client that has never been synced, are handled as before.
-  const asView = !org.freeagent_company_id && !isNormalPeriod(org, resolvedPeriod);
+  // nightly sync.) QuickBooks and Zoho clients work the same way (7 Dec 2026: before, a period chosen on a Zoho client
+  // replaced its results). FreeAgent clients, and a client that has never been synced, are handled as before.
+  const asView = supportsPeriodViews(org) && !isNormalPeriod(org, resolvedPeriod);
   if (asView && !cacheOnly) {
-    return res.status(409).json({ error: 'This client\'s stored Xero data is more than two days old. Sync the client first (with its normal period), then choose the period again.' });
+    return res.status(409).json({ error: org.freeagent_company_id
+      ? `This client's stored ${ledgerLabel(org)} data is more than two days old. Sync the client first (with its normal period), then choose the period again.`
+      : 'This client\'s stored Xero data is more than two days old. Sync the client first (with its normal period), then choose the period again.' });
   }
   const runSync = org.freeagent_company_id
-    ? progress => syncNonXeroOrganisation(tenantId, progress, { period, cacheOnly })
+    ? progress => syncNonXeroOrganisation(tenantId, progress, asView ? { period, cacheOnly, view: true } : { period, cacheOnly })
     : progress => syncOrganisation(tenantId, progress, { period, cacheOnly, view: asView });
   const started = await startJob(
     `${tenantId}:${asView ? 'view' : 'all'}:${period.type}:${period.from || ''}:${period.to || ''}`,
@@ -1184,3 +1195,4 @@ router.get('/:tenantId/report.pdf', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.supportsPeriodViews = supportsPeriodViews; // for the tests

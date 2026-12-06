@@ -1,5 +1,5 @@
 const {
-  activateSyncRun,
+  activateSyncRun, registerPeriodView, finishSyncRun,
   insertIssue: insertIssueDb, replaceIssueForCheck, getScoringObservationsForRun,
   upsertHealthScore, upsertTransactionCounts,
 } = require('../db/queries');
@@ -503,7 +503,7 @@ async function runLedgerChecks({ org, runId, period, invoices, contacts, credits
     for (const message of notes) emit({ step: 'running_checks', message });
     // How many documents in the period have no lines read yet, kept with the client's tax profile (no new table) so
     // the line-item checks' pages can say so. Only a whole-client run records it; a single-check run leaves it alone.
-    if (profile && coverage && !options.checkType) {
+    if (profile && coverage && !options.checkType && !options.view) {
       await require('../db/zohoTaxProfile').saveZohoTaxProfile(orgId, { region, profile: { ...profile, lineCoverage: coverage } })
         .catch(error => console.error(`[ledgerChecks] line coverage not saved for organisation ${orgId}: ${error.message}`));
     }
@@ -534,7 +534,8 @@ async function runLedgerChecks({ org, runId, period, invoices, contacts, credits
     run_id: runId, is_active: 0,
   });
 
-  if (saveOrganisation) await saveOrganisation();
+  // A period view changes nothing about the client itself (its name, connection, currency or year end).
+  if (saveOrganisation && !options.view) await saveOrganisation();
 
   // activateSyncRun refuses to activate a full run without a staged transaction_counts row (see
   // queries.js) — bank/journal data isn't fetched yet for FreeAgent (Group B, not built), so those
@@ -587,6 +588,21 @@ async function runLedgerChecks({ org, runId, period, invoices, contacts, credits
     run_id: runId,
     is_active: 0,
   });
+
+  // A period view: the results stay beside the client's normal ones (never activated), as for Xero (xeroSync.js), so
+  // looking at another period on a QuickBooks or Zoho client cannot replace what the last sync produced. Every check
+  // is worked out again from the stored data, so nothing is kept from the normal results.
+  if (options.view) {
+    try { require('../db/snapshotStore').requestResultSave(); } catch (snapshotError) { console.error('[snapshot] could not queue a result save:', snapshotError.message); }
+    registerPeriodView(orgId, period.key, runId, {
+      preservedTypes: [],
+      summary: { periodType: period.type, periodStart: period.start, periodEnd: period.end, periodLabel: period.label },
+    });
+    // akrio_sync_runs only allows running/succeeded/failed/cancelled; a view must not count as a successful sync.
+    await finishSyncRun(runId, 'cancelled', 'period view (not a sync)');
+    emit({ step: 'done', message: 'Period worked out.' });
+    return { score: scoreBreakdown.score, totalIssues, totalPotentialErrors, period, view: true };
+  }
 
   await activateSyncRun(orgId, runId, options.checkType || null);
   // Save this sync's results to MySQL within about a minute (see snapshotStore.requestResultSave). Never fails the sync.

@@ -189,3 +189,11 @@ test('money shows as £ with pence even for whole pounds; counts stay plain numb
   assert.ok(!cells.includes('22') && !cells.includes('1188'), 'no bare whole-pound amounts');
   assert.ok(!cells.some(c => c === '£28.00'), 'a count is never shown as money');
 });
+
+test('which clients get period views: Xero, QuickBooks and Zoho yes; FreeAgent not yet', () => {
+  const { supportsPeriodViews } = require('../src/routes/client');
+  assert.equal(supportsPeriodViews({ xero_tenant_id: 'made-up-tenant', freeagent_company_id: null }), true);
+  assert.equal(supportsPeriodViews({ xero_tenant_id: null, freeagent_company_id: 'zoho-600000009' }), true);
+  assert.equal(supportsPeriodViews({ xero_tenant_id: null, freeagent_company_id: 'qbo-9130000000' }), true);
+  assert.equal(supportsPeriodViews({ xero_tenant_id: null, freeagent_company_id: '123456' }), false);
+});

@@ -10,7 +10,7 @@ const { hydrateOrgIfEmpty, drain: drainCacheSaves } = require('../db/xeroCacheSt
 const {
   getOrganisationByFreeAgentCompanyId, upsertFreeAgentOrganisation, markOrganisationDisconnectedByFreeAgentCompany,
   mergeEntityCacheAsync, getCachedEntitiesAsync, getEntityCacheWatermark, createSyncRun, finishSyncRun,
-  updateOrganisationAccountingSettings,
+  updateOrganisationAccountingSettings, getReviewFrom,
 } = require('../db/queries');
 const { resolvePeriod } = require('./periodResolver');
 const { runLedgerChecks } = require('./ledgerChecks');
@@ -61,7 +61,12 @@ async function syncLedgerOrganisation(identifier, progressCallback, options = {}
   try {
     const org = await getOrganisationByFreeAgentCompanyId(identifier);
     if (!org) throw new Error('Organisation not found');
-    const runId = await createSyncRun(org.id, options.checkType ? `check:${options.checkType}` : 'full');
+    // A period view (another period, kept beside the normal results) is always a whole recalculation from stored data,
+    // as for Xero (xeroSync.syncOrganisation).
+    if (options.view && (options.checkType || !options.cacheOnly)) {
+      throw new Error('A period view is always a full recalculation from stored data');
+    }
+    const runId = await createSyncRun(org.id, options.view ? 'view' : options.checkType ? `check:${options.checkType}` : 'full');
     try {
       return await runLedgerSync(key, identifier, org, progressCallback, { ...options, runId });
     } catch (error) {
@@ -88,8 +93,13 @@ async function runLedgerSync(key, identifier, org, progressCallback, options) {
     emit({ step: 'company', message: `Reading ${label} company settings...` });
     info = (await provider.fetchCompanyInfo(externalId)) || {};
   }
+  // A cache-only run (a period worked out again, or a period view) reads no company settings: it starts "Since lock
+  // date" where the client page does (the lock date the last sync stored, else the signed-accounts date), so a view is
+  // saved under the same period the page looks up. Before, it started at 2000 and the view was never found.
+  const reviewFrom = options.cacheOnly ? getReviewFrom(org) : null;
   const period = resolvePeriod(options.period || {}, {
-    lockDate: info.lockDate || null,
+    lockDate: info.lockDate || (reviewFrom && reviewFrom.date) || null,
+    ...(reviewFrom && reviewFrom.date ? { lockSource: reviewFrom.source } : {}),
     ledgerName: label,
     // A cache-only run (a period worked out again) reads no company settings: the year end saved on the client by
     // the last sync is used, else the financial years were taken to end in March (one client: "Year ended
@@ -144,7 +154,8 @@ async function runLedgerSync(key, identifier, org, progressCallback, options) {
     // Zoho's VAT registration and zone flags (null on a cache-only run: the checks use the stored copy).
     taxProfile: info.taxProfile || null,
     ledger: provider.ledger,
-    lockDate: info.lockDate || null,
+    // A cache-only run keeps the lock date the last sync stored (it has not read the company settings).
+    lockDate: info.lockDate || (options.cacheOnly ? org.lock_date || null : null),
     baseCurrency,
     saveOrganisation: async () => {
       await upsertFreeAgentOrganisation({

@@ -699,3 +699,47 @@ test('Duplicate Contacts (UAE Zoho client): UAE legal endings and Dr/Cr copies a
   await runWith(t, 917, 9170, { key: 'zoho', purchaseCredits: true, drafts: true }, { invoices, contacts, baseCurrency: 'GBP' });
   assert.ok(!pairs(917).some(([a]) => a === 'Nova Tech DMCC'), 'UK client: the UAE endings are not stripped');
 });
+
+// ===================== a period view on a QuickBooks or Zoho client =====================
+// Choosing another period on a Zoho client used to replace its normal results until the nightly sync (7 Dec 2026).
+// A view run (options.view, from stored data) is now kept beside them, as for Xero: never activated, nothing about
+// the client saved, and the next real sync clears it.
+test('Zoho: a period view stays beside the normal results and never replaces them', async t => {
+  const queries = require('../src/db/queries');
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(TODAY) });
+  const { invoices, bills, credits, contacts } = sampleDocuments();
+  const ledger = { key: 'zoho', purchaseCredits: true, drafts: true };
+  getDb();
+  let saved = 0;
+  const base = { org: { id: 931, name: 'Made Up Ltd' }, invoices: [...invoices, ...bills], contacts, credits, ledger,
+    saveOrganisation: async () => { saved++; } };
+  await runLedgerChecks({ ...base, runId: 9310, period: period(), options: {} });
+  const live = () => getDb().prepare('SELECT check_type, count, run_id FROM issues WHERE org_id = ? AND is_active = 1 ORDER BY check_type').all(931);
+  const before = live();
+  assert.ok(before.length > 0 && before.every(row => row.run_id === 9310));
+  assert.equal(saved, 1);
+
+  const october = resolvePeriod({ type: 'previous_month' }, { asOf: '2026-11-10' });
+  const result = await runLedgerChecks({ ...base, runId: 9311, period: october, options: { view: true, cacheOnly: true } });
+  assert.equal(result.view, true);
+  assert.deepEqual(live(), before, 'the normal results are unchanged');
+  assert.equal(saved, 1, 'a view saves nothing about the client');
+  const staged = getDb().prepare('SELECT COUNT(*) AS n FROM issues WHERE org_id = ? AND run_id = ? AND is_active = 0').get(931, 9311).n;
+  assert.equal(staged, before.length, 'every check is worked out for the view');
+  const view = queries.getPeriodView(931, october.key);
+  assert.equal(view.runId, 9311);
+  assert.equal(view.baseRunId, 9310);
+  assert.deepEqual(view.preserved, []);
+  const viewed = Object.fromEntries(queries.getIssuesForView(view).map(issue => [issue.check_type, issue]));
+  assert.equal(viewed.old_unpaid_invoices.run_id, 9311);
+  // The view's own transaction counts (a ledger client has no per-day figures) are there for the page.
+  const viewCounts = queries.getTransactionCountsForViewRun(931, 9311);
+  assert.equal(viewCounts.period, 'previous_month');
+  assert.equal(viewCounts.period_start, october.start);
+
+  // The next real sync activates and clears the view and its rows.
+  await runLedgerChecks({ ...base, runId: 9312, period: period(), options: {} });
+  assert.equal(queries.getPeriodView(931, october.key), null);
+  assert.equal(getDb().prepare('SELECT COUNT(*) AS n FROM issues WHERE org_id = ? AND run_id = ?').get(931, 9311).n, 0);
+  assert.ok(live().every(row => row.run_id === 9312));
+});

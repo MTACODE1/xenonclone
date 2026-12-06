@@ -2152,6 +2152,14 @@ function getTransactionActivityForOrg(orgId, period) {
   return { ...sumActivity(rows, period, { journalsKnown: meta.journals_known === 1 }), built_at: meta.built_at, source: 'daily' };
 }
 
+// The transaction counts a period VIEW's run staged (never activated). QuickBooks and Zoho have no per-day figures, so
+// their period views read these; Xero views use getTransactionActivityForOrg.
+function getTransactionCountsForViewRun(orgId, runId) {
+  return getDb().prepare(`
+    SELECT * FROM transaction_counts WHERE org_id = ? AND run_id = ? AND is_active = 0 ORDER BY id DESC LIMIT 1
+  `).get(orgId, runId);
+}
+
 function getTransactionCountsForOrg(orgId, periodType = null, periodStart = null, periodEnd = null) {
   const db = getDb();
   return db.prepare(`
@@ -2600,7 +2608,7 @@ module.exports = {
   markOrganisationDisconnected,
   upsertHealthScore, deleteIssuesForOrg, insertIssue, replaceIssueForCheck, refreshLatestHealthScore,
   getIssuesForOrg, getScoringObservations, getIssueByCheckType, getLiveScreenItemTotal,
-  getIssuesForRun, getScoringObservationsForRun, activateSqliteResults, getSignedAccountsDate, getReviewFrom,
+  getIssuesForRun, getScoringObservationsForRun, activateSqliteResults, getSignedAccountsDate, getReviewFrom, getTransactionCountsForViewRun,
   getIssueFindings, getIssueFindingSummary, getReportFindings, setFindingReviewStates,
   setLineReviewState, getLineReviewStates, setFindingNote, getFindingNotes, getAllFindingKeysForIssue,
   addContactExclusion, getContactExclusions, removeContactExclusion,
