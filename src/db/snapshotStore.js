@@ -123,30 +123,40 @@ async function readTable(table) {
   return { chunks, total, hash: hash.digest('hex') };
 }
 
-async function saveTable(table) {
+// The table as it is now, or null when it need not (or must not) be saved.
+async function snapshotToSave(table) {
   const db = getDb();
-  if (!tableExists(db, table)) return false;
+  if (!tableExists(db, table)) return null;
   const snap = await readTable(table);
   if (snap.total > 0) seenNonEmpty.add(table);
-  if (knownHash.get(table) === snap.hash) return false;
+  if (knownHash.get(table) === snap.hash) return null;
   // Never replace a saved table with an empty one unless this process has seen it hold rows
   // (guards against a fresh, not-yet-restored container wiping the saved copy).
-  if (snap.total === 0 && !seenNonEmpty.has(table) && (remoteRows.get(table) || 0) > 0) return false;
+  if (snap.total === 0 && !seenNonEmpty.has(table) && (remoteRows.get(table) || 0) > 0) return null;
+  return { table, snap };
+}
+
+// Writes the given tables' copies in ONE MySQL transaction: all of them are saved, or (on an error, or the process
+// stopping part-way) none, and the copy saved before stays whole.
+async function writeSnapshots(items) {
+  if (!items.length) return 0;
   const conn = await getPool().getConnection();
   try {
     await conn.beginTransaction();
-    await conn.query('DELETE FROM akrio_sqlite_snapshot WHERE table_name = ?', [table]);
-    if (!snap.chunks.length) {
-      await conn.query(
-        'INSERT INTO akrio_sqlite_snapshot (table_name, chunk_no, row_count, data_hash, payload) VALUES (?, 0, 0, ?, ?)',
-        [table, snap.hash, await gzip(Buffer.from('[]'))]
-      );
-    }
-    for (let i = 0; i < snap.chunks.length; i++) {
-      await conn.query(
-        'INSERT INTO akrio_sqlite_snapshot (table_name, chunk_no, row_count, data_hash, payload) VALUES (?, ?, ?, ?, ?)',
-        [table, i, snap.chunks[i].rows, snap.hash, snap.chunks[i].payload]
-      );
+    for (const { table, snap } of items) {
+      await conn.query('DELETE FROM akrio_sqlite_snapshot WHERE table_name = ?', [table]);
+      if (!snap.chunks.length) {
+        await conn.query(
+          'INSERT INTO akrio_sqlite_snapshot (table_name, chunk_no, row_count, data_hash, payload) VALUES (?, 0, 0, ?, ?)',
+          [table, snap.hash, await gzip(Buffer.from('[]'))]
+        );
+      }
+      for (let i = 0; i < snap.chunks.length; i++) {
+        await conn.query(
+          'INSERT INTO akrio_sqlite_snapshot (table_name, chunk_no, row_count, data_hash, payload) VALUES (?, ?, ?, ?, ?)',
+          [table, i, snap.chunks[i].rows, snap.hash, snap.chunks[i].payload]
+        );
+      }
     }
     await conn.commit();
   } catch (err) {
@@ -155,9 +165,28 @@ async function saveTable(table) {
   } finally {
     conn.release();
   }
-  knownHash.set(table, snap.hash);
-  remoteRows.set(table, snap.total);
-  return true;
+  for (const { table, snap } of items) {
+    knownHash.set(table, snap.hash);
+    remoteRows.set(table, snap.total);
+  }
+  return items.length;
+}
+
+async function saveTable(table) {
+  const item = await snapshotToSave(table);
+  return item ? (await writeSnapshots([item])) > 0 : false;
+}
+
+// issues and issue_findings (the check counts and the rows behind them) are saved together or not at all. Saved one
+// after the other, the shutdown save (50 seconds) finished issues but not the ~10M findings, so a client whose results
+// had changed just before a restart came back with the new counts and no rows behind them (7 Dec 2026; also 21 Oct).
+async function saveTablesTogether(tables) {
+  const items = [];
+  for (const table of tables) {
+    const item = await snapshotToSave(table);
+    if (item) items.push(item);
+  }
+  return writeSnapshots(items);
 }
 
 async function remoteHashes() {
@@ -342,6 +371,13 @@ async function pullChanges() {
 async function saveTables(tables, { keepLease = false } = {}) {
   let saved = 0;
   let failed = 0;
+  if (tables === LARGE_RESULT_TABLES) {
+    if (keepLease && !(await acquireLease().catch(() => false))) { isLeader = false; saveTables.lastFailed = 1; return 0; }
+    try { saved = await saveTablesTogether(tables); }
+    catch (err) { failed = 1; console.error(`[snapshot] saving ${tables.join(' + ')} failed (neither was saved):`, err.message); }
+    saveTables.lastFailed = failed;
+    return saved;
+  }
   for (const table of tables) {
     if (keepLease && !(await acquireLease().catch(() => false))) { isLeader = false; failed += 1; break; }
     try { if (await saveTable(table)) saved += 1; }
@@ -425,6 +461,6 @@ function requestResultSave() {
 
 module.exports = {
   REVIEW_TABLES, RESULT_TABLES, SMALL_RESULT_TABLES, LARGE_RESULT_TABLES, restoreSnapshots, startSnapshotSync, runCycle,
-  saveTable, loadTable, requestResultSave, raiseIssueIdCounter, pruneOrphanFindings,
+  saveTable, saveTablesTogether, loadTable, requestResultSave, raiseIssueIdCounter, pruneOrphanFindings,
   _resetForTests: () => { knownHash.clear(); seenNonEmpty.clear(); remoteRows.clear(); isLeader = false; lastSmallResultsRun = 0; smallResultsPending = false; lastPruneRun = 0; },
 };

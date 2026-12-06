@@ -40,9 +40,14 @@ const run = (sql, params) => (activeExec || exec)(sql, params);
 const poolPath = require.resolve('../src/db/mysqlPool');
 require.cache[poolPath] = {
   id: poolPath, filename: poolPath, loaded: true,
-  exports: { getPool: () => ({ query: run, getConnection: async () => ({
-    query: run, beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
-  }) }) },
+  // A transaction keeps a copy of the saved rows; a rollback puts it back (as MySQL does).
+  exports: { getPool: () => ({ query: run, getConnection: async () => {
+    let before = null;
+    return {
+      query: run, beginTransaction: async () => { before = snap.map(r => ({ ...r })); }, commit: async () => { before = null; },
+      rollback: async () => { if (before) snap.splice(0, snap.length, ...before); before = null; }, release: () => {},
+    };
+  } }) },
 };
 const { getDb } = require('../src/db/schema');
 const store = require('../src/db/snapshotStore');
@@ -234,4 +239,42 @@ test('dead findings below the highest issue id are removed; live ones and ones a
   assert.equal(removed, 3);
   const left = db.prepare('SELECT issue_id FROM issue_findings ORDER BY issue_id').pluck().all();
   assert.deepEqual(left, [701, 703, 705]);
+});
+
+// The check counts (issues) and the rows behind them (issue_findings) are saved together or not at all: a restart
+// part-way through used to keep the new counts and lose the rows (7 Dec 2026).
+test('issues and issue_findings are saved together: a failed findings save leaves the saved issues as they were', async () => {
+  lease = null;
+  store._resetForTests();
+  const db = getDb();
+  db.prepare('DELETE FROM issue_findings').run();
+  db.prepare('DELETE FROM issues').run();
+  const addIssue = (id, n) => db.prepare("INSERT INTO issues (id, org_id, check_type, importance, count, run_id, is_active) VALUES (?, 7003, 'undocumented_bills', 'medium', ?, 13, 1)").run(id, n);
+  const addFinding = (issueId, key) => db.prepare("INSERT INTO issue_findings (issue_id, org_id, check_type, finding_key, detail_json, run_id, is_active) VALUES (?, 7003, 'undocumented_bills', ?, '{}', 13, 1)").run(issueId, key);
+  addIssue(700, 1); addFinding(700, 'made-up-1');
+  assert.equal(await store.saveTablesTogether(store.LARGE_RESULT_TABLES), 2);
+  const savedRows = t => snap.filter(r => r.table_name === t).reduce((n, r) => n + r.row_count, 0);
+  const savedHash = t => (snap.find(r => r.table_name === t) || {}).data_hash;
+  const before = { issues: savedHash('issues'), findings: savedHash('issue_findings') };
+
+  // A new result: a new issue and its row. The findings write fails (as when the container stops part-way).
+  addIssue(701, 1); addFinding(701, 'made-up-2');
+  const realQuery = exec;
+  swapExec(async (sql, params) => {
+    if (/^INSERT INTO akrio_sqlite_snapshot/i.test(sql) && params[0] === 'issue_findings') throw new Error('container stopping');
+    return realQuery(sql, params);
+  });
+  try {
+    await assert.rejects(store.saveTablesTogether(store.LARGE_RESULT_TABLES), /container stopping/);
+  } finally {
+    swapExec(realQuery);
+  }
+  assert.equal(savedHash('issues'), before.issues, 'the saved counts were not replaced without their rows');
+  assert.equal(savedHash('issue_findings'), before.findings);
+  assert.equal(savedRows('issues'), 1);
+
+  // The next save writes both.
+  assert.equal(await store.saveTablesTogether(store.LARGE_RESULT_TABLES), 2);
+  assert.equal(savedRows('issues'), 2);
+  assert.equal(savedRows('issue_findings'), 2);
 });
