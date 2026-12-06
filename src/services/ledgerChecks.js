@@ -446,7 +446,8 @@ async function runLedgerChecks({ org, runId, period, invoices, contacts, credits
     // (EUR)"). The shared rule does not pair two customers whose names differ by extra words, as for Xero.
     if (ledger.key === 'zoho') {
       const CURRENCY_TAIL = /[\s\-_]*[(\[]?\s*(AED|USD|EUR|GBP|SAR|INR|QAR|OMR|KWD|BHD|CHF|CAD|AUD|JPY|CNY|PKR)\s*[)\]]?\s*$/i;
-      const plain = name => String(name || '').replace(CURRENCY_TAIL, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      // "&" and "and" are the same word ("Poppy & Peonies" / "Poppy and Peonies -AED").
+      const plain = name => String(name || '').replace(CURRENCY_TAIL, '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
       const paired = new Set(duplicates.map(pair => [pair.id1, pair.id2].sort().join('|')));
       const groups = new Map();
       for (const contact of activeContacts) {
