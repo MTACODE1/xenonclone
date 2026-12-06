@@ -179,3 +179,12 @@ test('sync: the bank reconcile status is still read when journal detail reads ha
     routes['/journals/j1'] = journal;
   }
 });
+
+test('a cache-only recalculation works for a client with no credit notes (an empty record type is normal)', async () => {
+  await syncLedgerOrganisation('zoho-600000009', null, { period: { type: 'all_transactions' } });
+  getDb().prepare("DELETE FROM xero_entity_cache WHERE org_id = ? AND entity_type = 'credit_note'").run(ORG_ROW.id);
+  requests = [];
+  await syncLedgerOrganisation('zoho-600000009', null, { cacheOnly: true, period: { type: 'all_transactions' } });
+  assert.equal(requests.length, 0);
+  assert.ok(given && Array.isArray(given.invoices) && given.invoices.length > 0, 'the checks ran on the stored invoices');
+});

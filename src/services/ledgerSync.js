@@ -9,13 +9,14 @@
 const { hydrateOrgIfEmpty, drain: drainCacheSaves } = require('../db/xeroCacheStore');
 const {
   getOrganisationByFreeAgentCompanyId, upsertFreeAgentOrganisation, markOrganisationDisconnectedByFreeAgentCompany,
-  mergeEntityCacheAsync, getCachedEntitiesAsync, createSyncRun, finishSyncRun,
+  mergeEntityCacheAsync, getCachedEntitiesAsync, getEntityCacheWatermark, createSyncRun, finishSyncRun,
   updateOrganisationAccountingSettings,
 } = require('../db/queries');
 const { resolvePeriod } = require('./periodResolver');
 const { runLedgerChecks } = require('./ledgerChecks');
 const ledgers = require('./ledgers');
 const { saveOrgCurrency, getStoredOrgCurrency } = require('../db/orgCurrency');
+const { storedEntitiesForRecalculation } = require('./checkRules');
 
 const syncsInProgress = new Set();
 
@@ -23,8 +24,12 @@ async function refreshCache(orgId, runId, entityType, rows, options) {
   await hydrateOrgIfEmpty(orgId);
   if (options.cacheOnly) {
     const cached = await getCachedEntitiesAsync(orgId, entityType);
-    if (!cached.length) throw new Error(`No cached ${entityType} data is available`);
-    return cached;
+    // As for Xero (checkRules.storedEntitiesForRecalculation): a client with no credit notes (or no bills) has none
+    // stored, which is normal; only a client with nothing stored at all cannot be worked out again from the cache.
+    if (cached.length) return cached;
+    const anyStored = typeof getEntityCacheWatermark === 'function'
+      && ['invoice', 'contact', 'credit_note', 'organisation'].some(type => Boolean(getEntityCacheWatermark(orgId, type)));
+    return storedEntitiesForRecalculation(cached, entityType, anyStored);
   }
   await mergeEntityCacheAsync(orgId, entityType, rows, { runId, fullRefresh: true });
   await drainCacheSaves();
