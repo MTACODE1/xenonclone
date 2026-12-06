@@ -373,7 +373,12 @@ async function saveTables(tables, { keepLease = false } = {}) {
   let failed = 0;
   if (tables === LARGE_RESULT_TABLES) {
     if (keepLease && !(await acquireLease().catch(() => false))) { isLeader = false; saveTables.lastFailed = 1; return 0; }
-    try { saved = await saveTablesTogether(tables); }
+    const started = Date.now();
+    try {
+      saved = await saveTablesTogether(tables);
+      // One line per save of the check results, so a restart's effect can be checked in the log.
+      if (saved) console.log(`[snapshot] saved ${tables.join(' + ')} together: ${tables.map(t => remoteRows.get(t) ?? '?').join(' / ')} rows in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+    }
     catch (err) { failed = 1; console.error(`[snapshot] saving ${tables.join(' + ')} failed (neither was saved):`, err.message); }
     saveTables.lastFailed = failed;
     return saved;
