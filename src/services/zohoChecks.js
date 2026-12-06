@@ -1122,6 +1122,13 @@ function runZohoChecks({
     for (const doc of [...invoices, ...credits]) if (doc.status !== 'VOIDED' && doc.status !== 'DELETED') note(doc.contact?.contactID, dateOf(doc));
     for (const row of bankRows) note(row.contact?.contactID, dateOf(row));
     for (const journal of journals) for (const line of journal.journalLines || []) note(line.contact?.contactID, dateOf(journal));
+    // Bank and card account transactions (customer and vendor payments, refunds, advances), reconciled or not.
+    for (const account of accountById.values()) {
+      const recon = account.reconciliation;
+      if (!recon) continue;
+      for (const [contactId, date] of Object.entries(recon.contacts || {})) note(contactId, date);
+      for (const row of recon.unreconciled || []) note(row.contactID == null ? null : String(row.contactID), row.date);
+    }
     const cutoffDate = new Date(`${period.end}T00:00:00.000Z`);
     cutoffDate.setUTCMonth(cutoffDate.getUTCMonth() - months);
     const cutoff = cutoffDate.toISOString().slice(0, 10);

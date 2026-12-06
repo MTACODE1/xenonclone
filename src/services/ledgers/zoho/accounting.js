@@ -512,6 +512,13 @@ async function fetchBankActivity(externalId, read, { period = null, emit = () =>
       rows: rows.length, reconciled: rows.filter(row => row.reconcileState === 'reconciled').length,
       unknown: rows.filter(row => row.reconcileState === 'unknown').length, unreconciled,
       matched: unreconciled.filter(row => row.statementLinked).length,
+      // The last date each customer or vendor appears on this account (reconciled rows too, which are not kept), so
+      // Inactive Contacts sees a contact paid or paying through the bank with no invoice or bill of its own.
+      contacts: rows.reduce((seen, row) => {
+        const id = row.contactID == null ? null : String(row.contactID);
+        if (id && row.date && (!seen[id] || row.date > seen[id])) seen[id] = row.date;
+        return seen;
+      }, {}),
     };
     reconciliation.complete += result.complete ? 1 : 0;
     reconciliation.rows += rows.length;

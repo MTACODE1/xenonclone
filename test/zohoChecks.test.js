@@ -429,6 +429,17 @@ test('Tax Review by Code: a reverse-charge bill shows the VAT the client account
   assert.equal(rc.taxAmount, 70, '50 from Zoho plus 5% of 400 for a line read without the field');
 });
 
+test('Inactive Contacts: a contact seen only on a bank account transaction (a payment, reconciled or not) is active', () => {
+  const bank = mapping.mapAccount(rawAccount(['a-bk3', 'Made Up Bank Three', 'bank']));
+  const recon = { readAt: '2026-11-10T00:00:00Z', from: '2026-07-01', to: '2026-11-10', complete: true, rows: 2, reconciled: 1, unknown: 0,
+    unreconciled: [mapping.mapAccountTransaction({ transaction_id: 'p1', transaction_date: '2026-10-01', reconcile_status: 'unreconciled', credit_amount: 10, vendor_id: 'v-unrec' }, bank)],
+    contacts: { 'v-paid': '2026-09-15' } };
+  const contacts = [{ contactID: 'v-paid', name: 'Made Up Paid Vendor', contactStatus: 'ACTIVE' }, { contactID: 'v-unrec', name: 'Made Up Unreconciled Vendor', contactStatus: 'ACTIVE' },
+    { contactID: 'v-none', name: 'Made Up Idle Vendor', contactStatus: 'ACTIVE' }];
+  const rows = counted(run({ contacts, accounts: [...ACCOUNTS, { ...bank, reconciliation: recon }] }).byType.inactive_contacts);
+  assert.deepEqual(rows.map(r => r.id), ['v-none']);
+});
+
 // ---------------- tax review and thresholds ----------------
 
 test('Tax Review by Code (UAE): split by side and treatment, emirates shown, the three review flags raised', () => {
