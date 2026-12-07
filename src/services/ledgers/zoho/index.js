@@ -577,19 +577,71 @@ function financialYearEnd(startMonth) {
   return { financialYearEndMonth: index === 0 ? 12 : index, financialYearEndDay: 31 };
 }
 
-// The organisation's transaction lock (GET /transactionlock, scope ZohoBooks.accountants.READ).
-// A lock that is off, or an organisation whose plan has no locking, gives null. A refused sign-in
-// is not swallowed: that must still disconnect the client.
+// The organisation's lock date. Zoho Books locks each area separately (Settings is "Accountant > Transaction Locking":
+// Sales, Purchases, Banking, Accountant, each with its own date) or all of them at once. Verify needs one date, like
+// Xero's: the day up to which the books are closed for everything. So (rule agreed 7 Dec 2026):
+//  - a lock on all areas ("All", lock_scope 0) closes everything up to its date;
+//  - otherwise each of the four areas is closed up to its own lock date;
+//  - the lock date is the EARLIEST date up to which all four are closed; if any of the four is not locked, there is
+//    no lock date and every transaction is checked (as for a client with no lock at all).
+// Inventory adjustment locks do not count (no check looks at them). Every lock is read from GET /transactionlocks
+// (all of them, paged); GET /transactionlock (one lock only, what Verify read before) is used only when the list
+// cannot be read. A lock that is off ("disabled"), an area that cannot be told apart, or a plan with no locking adds
+// nothing. A refused sign-in is not swallowed: that must still disconnect the client.
+const LOCK_AREAS = ['sales', 'purchase', 'banking', 'accountant'];
+// lock_scope 0 is "All" in Zoho's own example; the other numbers are undocumented, so an area is known only from its
+// name (lock_scope_formatted, or a module field when Zoho sends one).
+function lockArea(lock) {
+  const text = String(lock.lock_scope_formatted || lock.transaction_lock_module || lock.lock_module || lock.module || '').trim().toLowerCase();
+  if (text === 'all' || text === 'all modules' || text === 'all transactions' || (!text && Number(lock.lock_scope) === 0)) return 'all';
+  if (/^sales?\b/.test(text)) return 'sales';
+  if (/^purchases?\b/.test(text)) return 'purchase';
+  if (/^bank(ing)?\b/.test(text)) return 'banking';
+  if (/^accountant\b/.test(text)) return 'accountant';
+  return null;
+}
+function lockIsOn(lock) {
+  const status = String(lock.transaction_lock_status || '').toLowerCase();
+  const state = String(lock.lock_status || '').toLowerCase();
+  const entry = String(lock.status || '').toLowerCase();
+  if (status === 'disabled' || state === 'unlocked' || (entry && entry !== 'active')) return false;
+  return Boolean(status || state);
+}
+// The lock date from a list of Zoho lock objects, by the rule above. Exported for the tests.
+function lockDateFrom(locks) {
+  const closedTo = new Map(); // area -> latest date it is closed up to
+  const extend = (area, date) => { if (!closedTo.has(area) || date > closedTo.get(area)) closedTo.set(area, date); };
+  for (const lock of locks || []) {
+    if (!lock || !lockIsOn(lock)) continue;
+    const date = dateOnly(lock.transaction_lock_date);
+    const area = lockArea(lock);
+    if (!date || !area) continue;
+    if (area === 'all') LOCK_AREAS.forEach(name => extend(name, date)); else extend(area, date);
+  }
+  if (!LOCK_AREAS.every(area => closedTo.has(area))) return null;
+  return LOCK_AREAS.map(area => closedTo.get(area)).sort()[0];
+}
 async function fetchLockDate(externalId) {
+  const passOn = error => error.authFailure || error.retryLater || error.configurationError;
+  try {
+    const locks = [];
+    for (let page = 1; page <= 20; page++) {
+      const body = await client.apiGet(externalId, '/transactionlocks', { page, per_page: 200 });
+      const items = Array.isArray(body.transaction_locks) ? body.transaction_locks : [];
+      locks.push(...items);
+      if (!(body.page_context && body.page_context.has_more_page)) break;
+    }
+    return lockDateFrom(locks);
+  } catch (error) {
+    if (passOn(error)) throw error;
+    console.log(`Zoho Books transaction locks list not read for organisation ${externalId}: ${error.message}; reading the single lock`);
+  }
   try {
     const body = await client.apiGet(externalId, '/transactionlock');
-    const lock = Array.isArray(body.transaction_lock) ? body.transaction_lock[0] : body.transaction_lock;
-    if (!lock) return null;
-    const status = String(lock.transaction_lock_status || lock.lock_status || '').toLowerCase();
-    if (!status || status === 'disabled' || status === 'unlocked') return null;
-    return dateOnly(lock.transaction_lock_date);
+    const one = Array.isArray(body.transaction_lock) ? body.transaction_lock : (body.transaction_lock ? [body.transaction_lock] : []);
+    return lockDateFrom(one);
   } catch (error) {
-    if (error.authFailure || error.retryLater || error.configurationError) throw error;
+    if (passOn(error)) throw error;
     console.log(`Zoho Books transaction lock not read for organisation ${externalId}: ${error.message}`);
     return null;
   }
@@ -637,6 +689,7 @@ module.exports = {
   buildConsentUrl: client.buildConsentUrl,
   completeConnection,
   fetchCompanyInfo,
+  lockDateFrom,
   fetchDocuments,
   // Accounting data and line items for the checks (accounting.js; called by ledgerSync after fetchDocuments).
   createReadBudget: accounting.createReadBudget,

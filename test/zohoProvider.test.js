@@ -454,3 +454,39 @@ test('all organisations together stay under the per-account calls a minute', asy
   for (let i = 0; i < 61; i++) await client.apiGet(i % 2 ? '600000011' : '600000012', '/contacts');
   assert.ok(sleeps.some(ms => ms > 0), 'the 61st call across two organisations waited');
 });
+
+// Zoho locks Sales, Purchases, Banking and Accountant separately, or all at once (Accountant > Transaction Locking).
+// Verify's lock date is the earliest date up to which all four are closed; any area open means no lock date
+// (rule agreed 7 Dec 2026). Locks are read from GET /transactionlocks; made-up dates.
+test('lock date rule: all four areas must be closed; the earliest of their dates counts', () => {
+  const lock = (scope, date, extra = {}) => ({ transaction_lock_status: 'enabled', lock_status: 'locked', status: 'active', lock_scope_formatted: scope, transaction_lock_date: date, ...extra });
+  assert.equal(zoho.lockDateFrom([]), null, 'no locks: no lock date');
+  assert.equal(zoho.lockDateFrom([lock('All', '2025-03-31')]), '2025-03-31', 'lock all transactions');
+  assert.equal(zoho.lockDateFrom([{ transaction_lock_status: 'enabled', lock_scope: 0, transaction_lock_date: '2025-03-31' }]), '2025-03-31', 'scope 0 is All');
+  assert.equal(zoho.lockDateFrom([lock('Sales', '2025-03-31'), lock('Purchases', '2025-03-31'), lock('Banking', '2025-03-31')]), null,
+    'Accountant still open: no lock date, everything is checked');
+  assert.equal(zoho.lockDateFrom([lock('Sales', '2025-06-30'), lock('Purchases', '2025-03-31'), lock('Banking', '2025-12-31'), lock('Accountant', '2025-09-30')]),
+    '2025-03-31', 'the earliest area date: the books are only fully closed up to then');
+  assert.equal(zoho.lockDateFrom([lock('All', '2024-03-31'), lock('Sales', '2025-03-31'), lock('Purchases', '2025-03-31'), lock('Banking', '2025-03-31')]),
+    '2024-03-31', 'an older lock-all closes Accountant up to its own date only');
+  assert.equal(zoho.lockDateFrom([lock('All', '2025-03-31', { transaction_lock_status: 'disabled' })]), null, 'a lock that is off adds nothing');
+  assert.equal(zoho.lockDateFrom([lock('All', '2025-03-31', { status: 'inactive' })]), null, 'an inactive entry adds nothing');
+  assert.equal(zoho.lockDateFrom([lock('Inventory Adjustments', '2025-03-31')]), null, 'inventory adjustment locks do not count');
+  assert.equal(zoho.lockDateFrom([{ transaction_lock_status: 'enabled', lock_scope: 3, transaction_lock_date: '2025-03-31' }]), null,
+    'an area that cannot be named is not guessed');
+});
+
+test('the lock date is read from the list of every lock; the single-lock call is only a fallback', async () => {
+  storeToken(ORG);
+  handlers.push(r => isBooks(r, '/organizations/600000001') && json({ code: 0, message: 'success', organization: { name: 'X', fiscal_year_start_month: 3, currency_code: 'GBP' } }));
+  handlers.push(r => isBooks(r, '/transactionlocks') && json({ code: 0, message: 'success', page_context: { has_more_page: false }, transaction_locks: [
+    { transaction_lock_status: 'enabled', lock_status: 'locked', lock_scope_formatted: 'Sales', transaction_lock_date: '2025-03-31' },
+    { transaction_lock_status: 'enabled', lock_status: 'locked', lock_scope_formatted: 'Purchases', transaction_lock_date: '2025-03-31' },
+    { transaction_lock_status: 'enabled', lock_status: 'locked', lock_scope_formatted: 'Banking', transaction_lock_date: '2025-06-30' },
+    { transaction_lock_status: 'enabled', lock_status: 'locked', lock_scope_formatted: 'Accountant', transaction_lock_date: '2025-03-31' },
+  ] }));
+  handlers.push(r => isBooks(r, '/transactionlock') && json({ code: 0, message: 'success', transaction_lock: {
+    transaction_lock_status: 'enabled', lock_status: 'locked', lock_scope_formatted: 'Banking', transaction_lock_date: '2025-06-30' } }));
+  assert.equal((await zoho.fetchCompanyInfo(ORG)).lockDate, '2025-03-31', 'all four from the list, not the one lock the single call returns');
+  assert.equal(requests.filter(r => isBooks(r, '/transactionlock')).length, 0, 'the single-lock call is not needed');
+});
