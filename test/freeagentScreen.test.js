@@ -116,6 +116,21 @@ test('bill list: attachments, VAT from the supplier cell, zero value, total line
   assert.equal(bills[1].contact.name, 'Other Supplier');
 });
 
+test('a client using "dd mmm yy" dates: invoice, bill and bank dates read in that format', () => {
+  const inv = JSON.parse(JSON.stringify(INVOICES));
+  inv.rows = [inv.rows[0]];
+  inv.rows[0].cells[1].text = '06 Mar 23'; inv.rows[0].cells[2].text = '05 Apr 23';
+  const sales = parser.parseInvoiceTable(inv, { dateFormat: 'dd mmm yy' });
+  assert.deepEqual(sales.problems, []);
+  assert.deepEqual([sales.invoices[0].date, sales.invoices[0].dueDate], ['2023-03-06', '2023-04-05']);
+  assert.ok(parser.parseInvoiceTable(inv).problems.length, 'read as dd-mm-yyyy it is refused, not guessed');
+  const bank = JSON.parse(JSON.stringify(BANK));
+  bank.rows[0].cells[4].text = '£203.68 Balance on 28 May 26';
+  const read = parser.parseBankTable(bank, { dateFormat: 'dd mmm yy' });
+  assert.equal(read.accounts[0].balanceDate, '2026-05-28');
+  assert.deepEqual(parser.parseBankTable(bank).problems, ['bank account Business Current Account: balance date']);
+});
+
 test('bank accounts: counts, balance and its date', () => {
   const { accounts, problems } = parser.parseBankTable(BANK);
   assert.deepEqual(problems, []);
@@ -147,7 +162,17 @@ test('hosts, money, dates and the banner', () => {
   assert.deepEqual(parser.parseMoney('-£5,242.00'), { amount: -5242, currency: null });
   assert.deepEqual(parser.parseMoney('1,154.60'), { amount: 1154.6, currency: null });
   assert.equal(parser.parseMoney('about £5'), null);
-  assert.equal(parser.parseDate('2026-09-19'), null, 'only FreeAgent\'s day-month-year');
+  assert.equal(parser.parseDate('2026-09-19'), null, 'only the company\'s own format');
+  // The four formats FreeAgent offers (Settings > Date Format), each read strictly in its own way.
+  assert.equal(parser.parseDate('06 Mar 23', 'dd mmm yy'), '2023-03-06');
+  assert.equal(parser.parseDate('28 May 26', 'dd mmm yy'), '2026-05-28');
+  assert.equal(parser.parseDate('03/06/2023', 'mm/dd/yyyy'), '2023-03-06');
+  assert.equal(parser.parseDate('2023-03-06', 'yyyy-mm-dd'), '2023-03-06');
+  assert.equal(parser.parseDate('03/06/2023', 'dd-mm-yyyy'), null, 'never read in another format');
+  assert.equal(parser.parseDate('31 Feb 23', 'dd mmm yy'), null);
+  assert.equal(parser.parseDate('06 Foo 23', 'dd mmm yy'), null);
+  assert.equal(parser.dateFormatFrom('dd mmm yy'), 'dd mmm yy');
+  assert.equal(parser.dateFormatFrom('dd.mm.yyyy'), null);
   assert.equal(parser.viewingName('Hi, Pat. You are currently viewing the Made Up One Ltd account Return to your dashboard'), 'Made Up One Ltd');
   assert.equal(parser.sameName('MADE UP ONE LTD.', 'Made Up One Ltd'), true);
   assert.equal(parser.sameName('Made Up One Ltd', 'Made Up Two Ltd'), false);

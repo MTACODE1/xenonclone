@@ -25,14 +25,31 @@
 
   // ---- text helpers ----
   const squash = text => String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
-  // "19-09-2026" (FreeAgent's UK day-month-year) -> "2026-09-19"; anything else is null.
-  function parseDate(text) {
-    const match = squash(text).match(/^(\d{2})-(\d{2})-(\d{4})$/);
-    if (!match) return null;
-    const [, day, month, year] = match;
+  // Each FreeAgent company picks one short date format (Settings > Date Format, read by freeagent-read.js), and every
+  // list shows its dates that way. Only these four exist; a date is read strictly in the company's own format, so
+  // 03/06/2023 is never guessed one way or the other. Two-digit years are 20yy (FreeAgent started in 2007).
+  const DATE_FORMATS = ['dd-mm-yyyy', 'dd mmm yy', 'mm/dd/yyyy', 'yyyy-mm-dd'];
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const isDateFormat = value => DATE_FORMATS.includes(value);
+  function parseDate(text, format = 'dd-mm-yyyy') {
+    const value = squash(text);
+    let day, month, year, match;
+    if (format === 'dd-mm-yyyy' && (match = value.match(/^(\d{2})-(\d{2})-(\d{4})$/))) [, day, month, year] = match;
+    else if (format === 'mm/dd/yyyy' && (match = value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/))) [, month, day, year] = match;
+    else if (format === 'yyyy-mm-dd' && (match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/))) [, year, month, day] = match;
+    else if (format === 'dd mmm yy' && (match = value.match(/^(\d{1,2}) ([A-Za-z]{3}) (\d{2})$/))) {
+      const index = MONTHS.indexOf(match[2].toLowerCase());
+      if (index < 0) return null;
+      day = match[1].padStart(2, '0'); month = String(index + 1).padStart(2, '0'); year = '20' + match[3];
+    } else return null;
     const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
     if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) return null;
     return `${year}-${month}-${day}`;
+  }
+  // The format chosen in Settings > Date Format: the selected option of the company's short date format.
+  function dateFormatFrom(selectedValue) {
+    const value = squash(selectedValue).toLowerCase();
+    return isDateFormat(value) ? value : null;
   }
   // A money cell. FreeAgent shows the client's own currency as a plain number ("258.00", "-120.00", "1,154.60"),
   // sometimes with £, and a foreign document as "USD 242.00 Currently equivalent to £186.37 at ...": only the
@@ -114,7 +131,7 @@
 
   // ---- invoices and credit notes (the one "Invoices" list holds both) ----
   const INVOICE_COLUMNS = { date: 'Date', due: 'Due date', reference: 'Reference', contact: 'Contact and project', total: 'Total value', status: 'Status' };
-  function parseInvoiceTable(table) {
+  function parseInvoiceTable(table, { dateFormat = 'dd-mm-yyyy' } = {}) {
     const problems = [];
     const invoices = [];
     const creditNotes = [];
@@ -132,9 +149,9 @@
       const where = (isCredit ? 'credit note ' : 'invoice ') + doc.id;
       if (isCredit !== /^credit note\b/i.test(referenceText)) { problems.push(where + ': link and reference disagree'); continue; }
       const reference = referenceText.replace(/^(invoice|credit note)\s*/i, '') || null;
-      const date = parseDate(cells[found.date] && cells[found.date].text);
+      const date = parseDate(cells[found.date] && cells[found.date].text, dateFormat);
       const dueText = squash(cells[found.due] && cells[found.due].text);
-      const dueDate = dueText ? parseDate(dueText) : null;
+      const dueDate = dueText ? parseDate(dueText, dateFormat) : null;
       const money = parseMoney(cells[found.total] && cells[found.total].text);
       const statusText = squash(cells[found.status] && cells[found.status].text);
       const status = statusOf(statusText, isCredit ? CREDIT_NOTE_STATUSES : INVOICE_STATUSES);
@@ -166,7 +183,7 @@
 
   // ---- bills ----
   const BILL_COLUMNS = { due: 'Due On', date: 'Bill Date', reference: 'Reference', contact: 'Supplier Contact, Details', total: 'Total Value', status: 'Status' };
-  function parseBillTable(table) {
+  function parseBillTable(table, { dateFormat = 'dd-mm-yyyy' } = {}) {
     const problems = [];
     const bills = [];
     const { found, missing } = columns(table && table.headers, BILL_COLUMNS);
@@ -178,9 +195,9 @@
       const doc = linkId(cells[found.reference], 'bills');
       if (!doc) { problems.push('bills: a row has no bill link'); continue; }
       const where = 'bill ' + doc.id;
-      const date = parseDate(cells[found.date] && cells[found.date].text);
+      const date = parseDate(cells[found.date] && cells[found.date].text, dateFormat);
       const dueText = squash(cells[found.due] && cells[found.due].text);
-      const dueDate = dueText ? parseDate(dueText) : null;
+      const dueDate = dueText ? parseDate(dueText, dateFormat) : null;
       const money = parseMoney(cells[found.total] && cells[found.total].text);
       const statusText = squash(cells[found.status] && cells[found.status].text) || squash(String(row.rowClass || '').replace(/_/g, ' '));
       const status = statusOf(statusText, BILL_STATUSES);
@@ -229,7 +246,7 @@
 
   // ---- bank accounts (Banking > Bank Accounts) ----
   const BANK_COLUMNS = { account: 'Account details', approval: 'For approval', unexplained: 'Unexplained', balance: 'Account balance' };
-  function parseBankTable(table) {
+  function parseBankTable(table, { dateFormat = 'dd-mm-yyyy' } = {}) {
     const problems = [];
     const accounts = [];
     const { found, missing } = columns(table && table.headers, BANK_COLUMNS);
@@ -240,14 +257,15 @@
       const link = linkId(cells[found.account], 'bank_accounts');
       const name = (link && link.text) || squash(cells[found.account] && cells[found.account].text).split(/\s{2,}|\s(?=Primary bank account)/)[0];
       const balanceText = squash(cells[found.balance] && cells[found.balance].text);
-      const balanceMatch = balanceText.match(/^(.*?)\s*Balance on\s+(\d{2}-\d{2}-\d{4})$/i);
+      const balanceMatch = balanceText.match(/^(.*?)\s*Balance on\s+(.+)$/i);
       const money = parseMoney(balanceMatch ? balanceMatch[1] : balanceText);
       if (!name) { problems.push('bank accounts: a row without an account name'); continue; }
       if (!money) { problems.push('bank account ' + name.slice(0, 40) + ': balance'); continue; }
+      if (balanceMatch && !parseDate(balanceMatch[2], dateFormat)) { problems.push('bank account ' + name.slice(0, 40) + ': balance date'); continue; }
       accounts.push({
         accountId: link ? link.id : null, accountName: name.slice(0, 255),
         forApproval: count(cells[found.approval]), unexplained: count(cells[found.unexplained]),
-        balance: money.amount, currency: money.currency, balanceDate: balanceMatch ? parseDate(balanceMatch[2]) : null,
+        balance: money.amount, currency: money.currency, balanceDate: balanceMatch ? parseDate(balanceMatch[2], dateFormat) : null,
       });
     }
     return { accounts, problems };
@@ -319,7 +337,7 @@
 
   const api = {
     isFreeAgentHost, isSignInHost, isClientAccessId, clientAccessUrl, practiceClientsUrl,
-    parseDate, parseMoney, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
+    parseDate, parseMoney, isDateFormat, dateFormatFrom, DATE_FORMATS, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
     viewingName, sameName, rawTable, findTable,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

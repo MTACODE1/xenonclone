@@ -80,6 +80,14 @@
     const overview = await page('/overview');
     result.viewing = parser.viewingName((overview.body && overview.body.textContent) || '');
 
+    // The company's own date format (Settings > Date Format): every date in its lists is read in that format only.
+    const settings = await page('/settings/customize');
+    const select = settings.querySelector('select[name="company[short_date_format]"]');
+    const chosen = select && (select.querySelector('option[selected]') || select.options[select.selectedIndex]);
+    const dateFormat = parser.dateFormatFrom(chosen ? chosen.value : '');
+    if (!dateFormat) throw new Error('date format setting not found');
+    result.dateFormat = dateFormat;
+
     const invoiceTable = await allPages(n => '/invoices?view=all&per_page=100&page=' + n,
       doc => parser.findTable(doc, 'Total value'), firstLink(/^\/((?:invoices|credit_notes)\/\d+)$/));
     const billTable = await allPages(n => '/bills?view=all&period=all&per_page=100&page=' + n,
@@ -90,13 +98,14 @@
     const bankTable = rawTable(parser.findTable(bankDoc, 'Unexplained'));
 
     // An empty client has no table at all: that is "nothing there", not a changed page, when FreeAgent says so.
-    const emptyText = doc => /no (invoices|bills)|haven't (created|added)|get started/i.test((doc && doc.body && doc.body.textContent) || '');
-    const sales = invoiceTable ? parser.parseInvoiceTable(invoiceTable) : { invoices: [], creditNotes: [], problems: [] };
-    const purchases = billTable ? parser.parseBillTable(billTable) : { bills: [], problems: [] };
+    // Only FreeAgent's own "Create your first invoice/bill" page counts as empty; anything else without a table is a problem.
+    const emptyText = doc => /create your first (invoice|bill)\b/i.test((doc && doc.body && doc.body.textContent) || '');
+    const sales = invoiceTable ? parser.parseInvoiceTable(invoiceTable, { dateFormat }) : { invoices: [], creditNotes: [], problems: [] };
+    const purchases = billTable ? parser.parseBillTable(billTable, { dateFormat }) : { bills: [], problems: [] };
     if (!invoiceTable && !emptyText(await page('/invoices?view=all'))) result.problems.push('invoices: list not found');
     if (!billTable && !emptyText(await page('/bills?view=all&period=all'))) result.problems.push('bills: list not found');
     const people = parser.parseContacts(active, hidden);
-    const bank = bankTable ? parser.parseBankTable(bankTable) : { accounts: [], problems: [] };
+    const bank = bankTable ? parser.parseBankTable(bankTable, { dateFormat }) : { accounts: [], problems: [] };
     result.problems.push(...sales.problems, ...purchases.problems, ...people.problems, ...bank.problems);
     if (invoiceTable && invoiceTable.truncated) result.truncated.push('invoices');
     if (billTable && billTable.truncated) result.truncated.push('bills');
