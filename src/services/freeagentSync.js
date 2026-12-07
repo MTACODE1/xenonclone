@@ -130,7 +130,11 @@ async function runFreeAgentSync(companyId, progressCallback, options = {}) {
   );
   return runLedgerChecks({
     org, runId, period, invoices, contacts, credits: allCredits, options, emit,
-    ledger: { key: 'freeagent', purchaseCredits: false, drafts: true },
+    // A practice-login client's foreign documents carry FreeAgent's own conversion to pounds (its "Currently equivalent
+    // to £..." figure), so they are counted in pounds like Zoho's and QuickBooks'. An API client is unchanged.
+    ...(options.screenRead
+      ? { ledger: { key: 'freeagent', purchaseCredits: false, drafts: true, exchangeRates: true }, baseCurrency: 'GBP' }
+      : { ledger: { key: 'freeagent', purchaseCredits: false, drafts: true } }),
     saveOrganisation: () => upsertFreeAgentOrganisation({
       freeagent_company_id: companyId, name: org.name, client_ref: org.client_ref, tag: org.tag,
       connection_status: 'connected', last_synced_at: null,

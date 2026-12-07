@@ -44,6 +44,13 @@ function currency(value, where) {
   if (typeof value !== 'string' || !/^[A-Z]{3}$/.test(value)) fail(`${where} is not a currency code`);
   return value;
 }
+// Units of the document's currency per £1 (Xero's convention), from FreeAgent's own converted figure; null for pounds.
+function rate(value, where, code) {
+  if (value == null) return null;
+  if (code == null) fail(`${where} has an exchange rate but no currency`);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1e9) fail(`${where} exchange rate is not valid`);
+  return value;
+}
 function count(value, where) {
   if (!Number.isInteger(value) || value < 0 || value > 10000000) fail(`${where} is not a count`);
   return value;
@@ -79,7 +86,8 @@ function invoice(raw, index) {
     contact: party(raw.contact, where), date: date(raw.date, `${where} date`), dueDate: date(raw.dueDate, `${where} due date`),
     total, subTotal: null, totalTax: null, amountDue,
     amountPaid: raw.status === 'PAID' ? total : null,
-    currencyCode: currency(raw.currencyCode, `${where} currency`), lineItems: [],
+    currencyCode: currency(raw.currencyCode, `${where} currency`),
+    currencyRate: rate(raw.currencyRate, where, raw.currencyCode), lineItems: [],
   };
 }
 function bill(raw, index) {
@@ -95,7 +103,8 @@ function bill(raw, index) {
     contact: party(raw.contact, where), date: date(raw.date, `${where} date`), dueDate: date(raw.dueDate, `${where} due date`),
     total: money(raw.total, `${where} total`), subTotal: money(raw.subTotal, `${where} net`, { allowNull: true }),
     totalTax: money(raw.totalTax, `${where} VAT`, { allowNull: true }), amountDue: money(raw.amountDue, `${where} amount due`),
-    currencyCode: currency(raw.currencyCode, `${where} currency`), hasAttachments: raw.hasAttachments, lineItems: [],
+    currencyCode: currency(raw.currencyCode, `${where} currency`), currencyRate: rate(raw.currencyRate, where, raw.currencyCode),
+    hasAttachments: raw.hasAttachments, lineItems: [],
   };
 }
 function creditNote(raw, index) {
@@ -110,7 +119,7 @@ function creditNote(raw, index) {
     creditNoteID: id(raw.creditNoteID, where), creditNoteNumber: text(raw.creditNoteNumber, 255, `${where} reference`),
     type: 'ACCRECCREDIT', status: raw.status, contact: party(raw.contact, where), date: date(raw.date, `${where} date`),
     total, subTotal: null, remainingCredit,
-    ...(raw.currencyCode != null ? { currencyCode: currency(raw.currencyCode, `${where} currency`) } : {}),
+    ...(raw.currencyCode != null ? { currencyCode: currency(raw.currencyCode, `${where} currency`), currencyRate: rate(raw.currencyRate, where, raw.currencyCode) } : {}),
   };
 }
 function contact(raw, index) {

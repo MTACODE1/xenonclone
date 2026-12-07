@@ -75,6 +75,9 @@ test('invoice list: invoices and credit notes, statuses, foreign currency, nothi
   assert.equal(paid.status, 'PAID');
   assert.equal(paid.amountDue, 0);
   assert.deepEqual([foreign.currencyCode, foreign.total], ['USD', 242]);
+  // FreeAgent's own conversion ("Currently equivalent to £186.37"), as units of USD per £1 (Xero's convention).
+  assert.equal(foreign.currencyRate, Math.round((242 / 186.37) * 1e8) / 1e8);
+  assert.equal(overdue.currencyRate, null, 'a document in pounds has no rate');
   assert.equal(overdue.subTotal, null, 'the list has no net figure: turnover must be "not available", never a guess');
   assert.deepEqual(creditNotes[0], {
     creditNoteID: '104', creditNoteNumber: 'Q12/ 2', type: 'ACCRECCREDIT', status: 'AUTHORISED', contact: { contactID: '204', name: 'Made Up Four Ltd' },
@@ -103,6 +106,10 @@ test('bill list: attachments, VAT from the supplier cell, zero value, total line
     ['bill-301', 'AUTHORISED', 4.2, true, 'EUR'], ['bill-302', 'AUTHORISED', 199, false, null], ['bill-303', 'AUTHORISED', 0, false, null],
   ]);
   assert.deepEqual([bills[1].totalTax, bills[1].subTotal], [33.16, 165.84]);
+  assert.equal(bills[0].currencyRate, 1.2, 'EUR 4.20 shown as £3.50');
+  const noFigure = JSON.parse(JSON.stringify(BILLS));
+  noFigure.rows[0].cells[5].text = 'EUR 4.20';
+  assert.equal(parser.parseBillTable(noFigure).bills[0].currencyRate, null, 'no converted figure: no rate, never 1:1');
   assert.deepEqual([bills[0].totalTax, bills[0].subTotal], [null, null], 'a foreign bill\'s VAT is in pounds: no net figure is made up from it');
   assert.equal(bills[1].date, '2024-01-22');
   assert.equal(bills[1].dueDate, '2024-02-05');
@@ -179,6 +186,8 @@ test('validation: anything malformed refuses the whole read', () => {
     reading => { reading.contacts[0].contactStatus = 'GONE'; },
     reading => { reading.bankAccounts[0].unexplained = -2; },
     reading => { reading.viewing = ''; },
+    reading => { reading.invoices[3].currencyRate = -1; },
+    reading => { reading.invoices[0].currencyRate = 1.3; },
   ];
   for (const [index, spoil] of cases.entries()) {
     const reading = goodReading();

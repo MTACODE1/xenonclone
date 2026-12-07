@@ -31,6 +31,8 @@ test('a practice-login client runs its checks on the saved read, with no FreeAge
   assert.deepEqual(apiCalls, []);
   assert.deepEqual(seen[0].invoices, stored.invoice);
   assert.deepEqual(seen[0].credits, [], 'no credit notes is a real answer, not missing data');
+  assert.equal(seen[0].ledger.exchangeRates, true, 'foreign documents are counted at FreeAgent\'s converted figure');
+  assert.equal(seen[0].baseCurrency, 'GBP');
 });
 
 test('a practice-login client never read yet says how to read it', async () => {
@@ -43,4 +45,5 @@ test('an API-connected FreeAgent client still reads FreeAgent as before', async 
   apiCalls.length = 0;
   await syncFreeAgentOrganisation('35963', null, {});
   assert.ok(apiCalls.includes('fetchAllInvoices') && apiCalls.includes('merge'));
+  assert.equal(seen[seen.length - 1].ledger.exchangeRates, undefined, 'an API client is unchanged');
 });

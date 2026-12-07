@@ -37,13 +37,28 @@
   // A money cell. FreeAgent shows the client's own currency as a plain number ("258.00", "-120.00", "1,154.60"),
   // sometimes with £, and a foreign document as "USD 242.00 Currently equivalent to £186.37 at ...": only the
   // document's own figure is kept. Returns { amount, currency } (currency null for the client's own) or null.
+  // A foreign figure also carries FreeAgent's own conversion ("Currently equivalent to £186.37"), kept as inPounds.
   function parseMoney(text) {
-    const value = squash(text).replace(/\s*Currently equivalent.*$/i, '');
+    const full = squash(text);
+    const value = full.replace(/\s*Currently equivalent.*$/i, '');
     const match = value.match(/^([A-Z]{3}\s+)?(-)?\s*[£€$]?\s*(-)?\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{1,2})?$/);
     if (!match) return null;
     const amount = Number((match[2] || match[3] ? '-' : '') + match[4].replace(/,/g, '') + (match[5] || ''));
     if (!Number.isFinite(amount)) return null;
-    return { amount, currency: match[1] ? match[1].trim() : null };
+    const result = { amount, currency: match[1] ? match[1].trim() : null };
+    if (result.currency) {
+      const pounds = full.match(/Currently equivalent to (-)?\s*£\s*(-)?\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{1,2})?/i);
+      if (pounds) result.inPounds = Number((pounds[1] || pounds[2] ? '-' : '') + pounds[3].replace(/,/g, '') + (pounds[4] || ''));
+    }
+    return result;
+  }
+  // Xero's convention, which the checks use: units of the document's currency per £1. From FreeAgent's own converted
+  // figure (today's rate, as FreeAgent shows it). None for a document in pounds, or when FreeAgent gave no figure (the
+  // checks then leave that document out of money totals rather than count it as pounds).
+  function rateFor(money) {
+    if (!money.currency || !(Math.abs(money.inPounds) > 0) || !(Math.abs(money.amount) > 0)) return null;
+    const rate = Math.abs(money.amount) / Math.abs(money.inPounds);
+    return Number.isFinite(rate) && rate > 0 ? Math.round(rate * 1e8) / 1e8 : null;
   }
   const round2 = value => Math.round(value * 100) / 100;
 
@@ -135,14 +150,14 @@
         creditNotes.push({
           creditNoteID: doc.id, creditNoteNumber: reference, type: 'ACCRECCREDIT', status, contact: party, date,
           total, subTotal: null, remainingCredit: status === 'AUTHORISED' ? total : 0,
-          ...(money.currency ? { currencyCode: money.currency } : {}),
+          ...(money.currency ? { currencyCode: money.currency, currencyRate: rateFor(money) } : {}),
         });
       } else {
         invoices.push({
           invoiceID: doc.id, invoiceNumber: reference, reference, type: 'ACCREC', status, contact: party, date,
           dueDate: dueDate || date, total: money.amount, subTotal: null, totalTax: null,
           amountDue: dueFor(status, money.amount), amountPaid: status === 'PAID' ? money.amount : null,
-          currencyCode: money.currency, lineItems: [],
+          currencyCode: money.currency, currencyRate: rateFor(money), lineItems: [],
         });
       }
     }
@@ -186,7 +201,8 @@
         date, dueDate: dueDate || date, total: money.amount,
         subTotal: totalTax != null && !money.currency ? round2(money.amount - totalTax) : null,
         totalTax: money.currency ? null : (totalTax != null ? totalTax : null),
-        amountDue: dueFor(status, money.amount), currencyCode: money.currency, hasAttachments: Boolean(row.attach), lineItems: [],
+        amountDue: dueFor(status, money.amount), currencyCode: money.currency, currencyRate: rateFor(money),
+        hasAttachments: Boolean(row.attach), lineItems: [],
       });
     }
     return { bills, problems };
