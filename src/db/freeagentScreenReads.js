@@ -1,0 +1,103 @@
+// FreeAgent clients added through the practice login and read by the Akrio Verify browser extension
+// (routes/freeagentScreen.js). Their own tables, created on first use like the Zoho bank-screen tables, so nothing
+// the Xero, Zoho or FreeAgent-API clients use is changed.
+//   akrio_freeagent_screen_clients: which practice each client was added from, and the FreeAgent address it was
+//     first read at (a later read must land on the same one).
+//   akrio_freeagent_screen_reads: one row per read: when, by whom, how many documents, and the bank accounts summary.
+// The documents themselves go to the same entity cache a FreeAgent API sync fills, so the checks run unchanged.
+const { getPool } = require('./mysqlPool');
+
+let tableReady = null;
+function ensureTables(pool = getPool()) {
+  if (!tableReady) {
+    tableReady = (async () => {
+      await pool.query(`CREATE TABLE IF NOT EXISTS akrio_freeagent_screen_clients (
+        org_id INT NOT NULL PRIMARY KEY,
+        client_id VARCHAR(12) NOT NULL,
+        practice_host VARCHAR(80) NOT NULL,
+        client_host VARCHAR(80) NULL,
+        added_by_staff_id INT NULL,
+        added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_freeagent_screen_client (practice_host, client_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS akrio_freeagent_screen_reads (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        org_id INT NOT NULL,
+        client_host VARCHAR(80) NOT NULL,
+        invoice_count INT NOT NULL,
+        bill_count INT NOT NULL,
+        credit_note_count INT NOT NULL,
+        contact_count INT NOT NULL,
+        bank_json MEDIUMTEXT NOT NULL,
+        read_by_staff_id INT NULL,
+        read_by_name VARCHAR(255) NULL,
+        read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_freeagent_screen_reads_org (org_id, id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    })().catch(error => { tableReady = null; throw error; });
+  }
+  return tableReady;
+}
+
+async function rememberScreenClient(orgId, { clientId, practiceHost, staffId = null }, { pool = getPool() } = {}) {
+  await ensureTables(pool);
+  await pool.query(
+    `INSERT INTO akrio_freeagent_screen_clients (org_id, client_id, practice_host, added_by_staff_id) VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE practice_host = VALUES(practice_host)`,
+    [orgId, clientId, practiceHost, staffId]
+  );
+}
+
+async function getScreenClients({ pool = getPool() } = {}) {
+  await ensureTables(pool);
+  const [rows] = await pool.query(`
+    SELECT c.org_id, c.client_id, c.practice_host, c.client_host,
+           (SELECT MAX(r.read_at) FROM akrio_freeagent_screen_reads r WHERE r.org_id = c.org_id) AS last_read_at
+    FROM akrio_freeagent_screen_clients c`);
+  return new Map(rows.map(row => [row.org_id, row]));
+}
+
+async function getScreenClient(orgId, { pool = getPool() } = {}) {
+  return (await getScreenClients({ pool })).get(orgId) || null;
+}
+
+// The FreeAgent address a client is read at is kept from its first read on.
+async function setClientHost(orgId, clientHost, { pool = getPool() } = {}) {
+  await ensureTables(pool);
+  await pool.query(`UPDATE akrio_freeagent_screen_clients SET client_host = ? WHERE org_id = ? AND client_host IS NULL`, [clientHost, orgId]);
+}
+
+async function saveScreenRead(orgId, reading, staff = {}, { pool = getPool() } = {}) {
+  await ensureTables(pool);
+  const [result] = await pool.query(
+    `INSERT INTO akrio_freeagent_screen_reads (org_id, client_host, invoice_count, bill_count, credit_note_count, contact_count,
+       bank_json, read_by_staff_id, read_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [orgId, reading.clientHost, reading.invoices.length, reading.bills.length, reading.creditNotes.length, reading.contacts.length,
+      JSON.stringify(reading.bankAccounts), staff.id ?? null, staff.name ?? null]
+  );
+  return result.insertId;
+}
+
+async function getLatestScreenRead(orgId, { pool = getPool() } = {}) {
+  await ensureTables(pool);
+  const [rows] = await pool.query(`SELECT * FROM akrio_freeagent_screen_reads WHERE org_id = ? ORDER BY id DESC LIMIT 1`, [orgId]);
+  if (!rows.length) return null;
+  const row = rows[0];
+  let bankAccounts = [];
+  try { bankAccounts = JSON.parse(row.bank_json); } catch (error) { bankAccounts = []; }
+  return {
+    id: row.id, clientHost: row.client_host, readAt: row.read_at, readBy: row.read_by_name,
+    counts: { invoices: row.invoice_count, bills: row.bill_count, creditNotes: row.credit_note_count, contacts: row.contact_count },
+    bankAccounts,
+  };
+}
+
+async function hasScreenRead(orgId, { pool = getPool() } = {}) {
+  await ensureTables(pool);
+  const [rows] = await pool.query(`SELECT 1 FROM akrio_freeagent_screen_reads WHERE org_id = ? LIMIT 1`, [orgId]);
+  return rows.length > 0;
+}
+
+module.exports = {
+  ensureTables, rememberScreenClient, getScreenClients, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead, hasScreenRead,
+};

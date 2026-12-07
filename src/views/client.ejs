@@ -502,6 +502,25 @@ const isZohoPage = /^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || '')
       <div class="card-body" data-zoho-bank-screen-body style="padding: 16px;">Loading…</div>
     </div>
     <script src="<%= basePath %>/zohoBankScreen.js?v=2" defer></script>
+    <% } else if (/^fas-\d{1,12}$/.test(String(org.freeagent_company_id || ''))) { %>
+    <%# FreeAgent clients added through the practice login: the extension reads their FreeAgent lists (public/freeagentScreen.js). %>
+    <div class="card" id="freeagent-screen" style="margin-top: 24px;" data-fa-card
+         data-base-path="<%= basePath %>" data-tenant-id="<%= org.freeagent_company_id %>" data-csrf="<%= csrfToken %>">
+      <div class="card-header" style="background: var(--grey-100); display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+        <div style="flex: 1 1 320px;">
+          <h5>Read from FreeAgent (practice login)</h5>
+          <p style="font-size: 0.75rem; color: #7C8FAC; margin-top: 4px;">
+            This client's invoices, credit notes, bills, contacts and bank accounts, read from FreeAgent's own pages by the Akrio Verify browser extension while you are logged in to FreeAgent with the practice login. The checks on this page are worked out from the last read. A read over 7 days old is marked as out of date.
+          </p>
+        </div>
+        <div style="text-align: right;">
+          <button type="button" class="btn btn-primary btn-sm" data-fa-read>Read from FreeAgent</button>
+          <div data-fa-note style="font-size: 0.72rem; margin-top: 6px; max-width: 260px;"></div>
+        </div>
+      </div>
+      <div class="card-body" data-fa-body style="padding: 16px;">Loading…</div>
+    </div>
+    <script src="<%= basePath %>/freeagentScreen.js?v=1" defer></script>
     <% } %>
 
     <%# Zoho Books clients: hidden. Their bank checks compare Zoho's own bank-feed balance and uncategorised lines (from Zoho's API or the Banking page reading above), never an imported statement or a typed closing balance, and a UAE company has no public filed-accounts register (the UAE Tax Registration card below covers it). %><% if (!isZohoPage) { %><div class="card" id="statement-evidence" style="margin-top: 24px;">

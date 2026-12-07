@@ -4,7 +4,8 @@
 // user approved it, which would stop the Xero reads too.
 (function () {
   'use strict';
-  const origins = chrome.runtime.getManifest().optional_host_permissions || [];
+  // Zoho's sites only: FreeAgent's (optional too since 1.6.0) is asked for on its own page.
+  const origins = (chrome.runtime.getManifest().optional_host_permissions || []).filter(origin => /zoho/i.test(origin));
   const result = document.getElementById('result');
   const button = document.getElementById('allow');
   const done = () => {

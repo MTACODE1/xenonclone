@@ -169,6 +169,21 @@ app.use(BASE_PATH + '/validation', validationRoutes);
 app.use(BASE_PATH + '/api/bank-screen/zoho', require('./src/routes/zohoBankScreen').createZohoBankScreenRouter({
   ...require('./src/db/queries'), ...require('./src/db/zohoBankScreenReadings'),
 }));
+// FreeAgent clients read through the practice login by the extension (no API app): their own page, routes and tables.
+app.get(BASE_PATH + '/freeagent-clients', (req, res) => res.render('freeagentClients'));
+app.use(BASE_PATH + '/api/bank-screen/freeagent', require('./src/routes/freeagentScreen').createFreeAgentScreenRouter({
+  ...require('./src/db/queries'), ...require('./src/db/freeagentScreenReads'),
+  drainCacheSaves: require('./src/db/xeroCacheStore').drain,
+  defaultPracticeHost: () => String(process.env.FREEAGENT_PRACTICE_HOST || 'morethanaccountantsltd.freeagent.com').toLowerCase(),
+  // The checks of one client, from the read just saved, as the client's normal sync (its usual period).
+  startChecks: org => {
+    const identifier = org.freeagent_company_id;
+    const period = { type: org.period_type || getSetting('default_sync_period') || 'since_lock_date' };
+    return startJob(`${identifier}:all:${period.type}::`, progress => syncNonXeroOrganisation(identifier, progress, { period }), {
+      tenantId: identifier, orgId: org.id, mode: 'full', priority: true, payload: { period, source: 'freeagent_screen' },
+    });
+  },
+}));
 app.use(BASE_PATH + '/api/bank-screen', createBankScreenRouter({
   ...require('./src/db/queries'), ...require('./src/db/bankScreenReadings'),
   recomputeEvidenceIssues: require('./src/services/statementEvidence').recomputeEvidenceIssues,

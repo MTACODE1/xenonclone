@@ -1,0 +1,307 @@
+// Pure parsing for FreeAgent's own web pages, read in the staff member's signed-in browser (practice login).
+// No DOM access here, so the same file runs in the extension and under `node --test`. The page script
+// (freeagent-read.js) hands it plain "raw tables": each row's cells as text plus the links in each cell, exactly
+// as the page has them. Kept apart from parser.js and zoho-parser.js so the Xero and Zoho readers are untouched.
+//
+// What it gives back is shaped like services/freeagentAdapter.js gives from FreeAgent's API (Xero-shaped
+// documents), so the FreeAgent checks run on it unchanged. Anything the lists do not show is left out
+// (null), never guessed: a list has no net figure for invoices, so turnover is "not available", as for Zoho.
+(function (root) {
+  'use strict';
+
+  // ---- hosts and ids ----
+  // A practice and each of its clients live on their own <name>.freeagent.com host. FreeAgent's own service hosts
+  // (sign-in, API, website) are never a client.
+  const SERVICE_HOSTS = new Set(['login', 'api', 'www', 'app', 'support', 'dev', 'sandbox', 'api.sandbox']);
+  function isFreeAgentHost(host) {
+    const match = String(host || '').toLowerCase().match(/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.freeagent\.com$/);
+    return Boolean(match) && !SERVICE_HOSTS.has(match[1]);
+  }
+  const isSignInHost = host => String(host || '').toLowerCase() === 'login.freeagent.com';
+  // The id in the practice dashboard's "Switch to" link (/practice_dashboard/client_access/<id>).
+  const isClientAccessId = value => typeof value === 'string' && /^\d{1,12}$/.test(value);
+  const clientAccessUrl = (practiceHost, id) => 'https://' + practiceHost + '/practice_dashboard/client_access/' + id;
+  const practiceClientsUrl = (practiceHost, page) => 'https://' + practiceHost + '/practice_dashboard/companies?per_page=100&page=' + page;
+
+  // ---- text helpers ----
+  const squash = text => String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  // "19-09-2026" (FreeAgent's UK day-month-year) -> "2026-09-19"; anything else is null.
+  function parseDate(text) {
+    const match = squash(text).match(/^(\d{2})-(\d{2})-(\d{4})$/);
+    if (!match) return null;
+    const [, day, month, year] = match;
+    const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+    if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) return null;
+    return `${year}-${month}-${day}`;
+  }
+  // A money cell. FreeAgent shows the client's own currency as a plain number ("258.00", "-120.00", "1,154.60"),
+  // sometimes with £, and a foreign document as "USD 242.00 Currently equivalent to £186.37 at ...": only the
+  // document's own figure is kept. Returns { amount, currency } (currency null for the client's own) or null.
+  function parseMoney(text) {
+    const value = squash(text).replace(/\s*Currently equivalent.*$/i, '');
+    const match = value.match(/^([A-Z]{3}\s+)?(-)?\s*[£€$]?\s*(-)?\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{1,2})?$/);
+    if (!match) return null;
+    const amount = Number((match[2] || match[3] ? '-' : '') + match[4].replace(/,/g, '') + (match[5] || ''));
+    if (!Number.isFinite(amount)) return null;
+    return { amount, currency: match[1] ? match[1].trim() : null };
+  }
+  const round2 = value => Math.round(value * 100) / 100;
+
+  // The id at the end of a link path such as "/contacts/23241686" or "/invoices/94763612".
+  function linkId(cell, kind) {
+    const pattern = new RegExp('^/' + kind + '/(\\d{1,15})$');
+    for (const link of (cell && cell.links) || []) {
+      const match = String(link.path || '').match(pattern);
+      if (match) return { id: match[1], text: squash(link.text) };
+    }
+    return null;
+  }
+
+  // Finds each wanted column by its heading, so a reordered table still reads right and a renamed one is noticed.
+  function columns(headers, wanted) {
+    const names = (headers || []).map(name => squash(name).toLowerCase());
+    const found = {};
+    const missing = [];
+    for (const [key, label] of Object.entries(wanted)) {
+      const index = names.indexOf(label.toLowerCase());
+      if (index < 0) missing.push(label); else found[key] = index;
+    }
+    return { found, missing };
+  }
+
+  // ---- statuses ----
+  // FreeAgent's words (with "– due 3 months ago" and the like after them) to the Xero statuses the checks use,
+  // the same mapping as freeagentAdapter.js uses for the API. An unknown word is a problem, never a guess.
+  const INVOICE_STATUSES = [
+    [/^draft\b/i, 'DRAFT'], [/^scheduled\b/i, 'DRAFT'],
+    [/^part(ly)?[\s-]*written[\s-]*off\b/i, 'AUTHORISED'],
+    [/^written[\s-]*off\b/i, 'VOIDED'], [/^refunded\b/i, 'VOIDED'], [/^cancell?ed\b/i, 'VOIDED'],
+    [/^paid\b/i, 'PAID'], [/^overpaid\b/i, 'PAID'],
+    [/^overdue\b/i, 'AUTHORISED'], [/^open\b/i, 'AUTHORISED'], [/^sent\b/i, 'AUTHORISED'], [/^zero value\b/i, 'AUTHORISED'],
+  ];
+  const CREDIT_NOTE_STATUSES = [
+    [/^draft\b/i, 'DRAFT'], [/^scheduled\b/i, 'DRAFT'],
+    [/^written[\s-]*off\b/i, 'VOIDED'], [/^refunded\b/i, 'PAID'], [/^paid\b/i, 'PAID'],
+    [/^overdue\b/i, 'AUTHORISED'], [/^open\b/i, 'AUTHORISED'], [/^sent\b/i, 'AUTHORISED'], [/^zero value\b/i, 'AUTHORISED'],
+  ];
+  const BILL_STATUSES = [
+    [/^refunded\b/i, 'VOIDED'], [/^paid\b/i, 'PAID'],
+    [/^overdue\b/i, 'AUTHORISED'], [/^open\b/i, 'AUTHORISED'], [/^zero value\b/i, 'AUTHORISED'],
+  ];
+  function statusOf(text, table) {
+    const value = squash(text);
+    for (const [pattern, status] of table) if (pattern.test(value)) return status;
+    return null;
+  }
+  // Still owed: the whole total while open (the list shows no part payments; see README note in freeagent-read.js),
+  // nothing once paid, written off or refunded. A draft is not owed yet but is kept as Xero keeps it.
+  const dueFor = (status, total) => (status === 'AUTHORISED' || status === 'DRAFT' ? total : 0);
+
+  // ---- invoices and credit notes (the one "Invoices" list holds both) ----
+  const INVOICE_COLUMNS = { date: 'Date', due: 'Due date', reference: 'Reference', contact: 'Contact and project', total: 'Total value', status: 'Status' };
+  function parseInvoiceTable(table) {
+    const problems = [];
+    const invoices = [];
+    const creditNotes = [];
+    const { found, missing } = columns(table && table.headers, INVOICE_COLUMNS);
+    if (missing.length) return { invoices, creditNotes, problems: ['invoices: missing column ' + missing.join(', ')] };
+    for (const row of (table.rows || [])) {
+      const cells = row.cells || [];
+      const doc = linkId(cells[found.reference], 'invoices');
+      if (!doc) { problems.push('invoices: a row has no invoice link'); continue; }
+      const where = 'invoice ' + doc.id;
+      const referenceText = squash(cells[found.reference] && cells[found.reference].text);
+      const isCredit = /^credit note\b/i.test(referenceText);
+      const reference = referenceText.replace(/^(invoice|credit note)\s*/i, '') || null;
+      const date = parseDate(cells[found.date] && cells[found.date].text);
+      const dueText = squash(cells[found.due] && cells[found.due].text);
+      const dueDate = dueText ? parseDate(dueText) : null;
+      const money = parseMoney(cells[found.total] && cells[found.total].text);
+      const statusText = squash(cells[found.status] && cells[found.status].text);
+      const status = statusOf(statusText, isCredit ? CREDIT_NOTE_STATUSES : INVOICE_STATUSES);
+      const contact = linkId(cells[found.contact], 'contacts');
+      if (!date) problems.push(where + ': date');
+      if (dueText && !dueDate) problems.push(where + ': due date');
+      if (!money) problems.push(where + ': amount_format');
+      if (!status) problems.push(where + ': status "' + statusText.slice(0, 40) + '"');
+      if (!date || !money || !status || (dueText && !dueDate)) continue;
+      const party = contact ? { contactID: contact.id, name: contact.text || null } : { contactID: null, name: null };
+      if (isCredit) {
+        const total = Math.abs(money.amount);
+        creditNotes.push({
+          creditNoteID: doc.id, creditNoteNumber: reference, type: 'ACCRECCREDIT', status, contact: party, date,
+          total, subTotal: null, remainingCredit: status === 'AUTHORISED' ? total : 0,
+          ...(money.currency ? { currencyCode: money.currency } : {}),
+        });
+      } else {
+        invoices.push({
+          invoiceID: doc.id, invoiceNumber: reference, reference, type: 'ACCREC', status, contact: party, date,
+          dueDate: dueDate || date, total: money.amount, subTotal: null, totalTax: null,
+          amountDue: dueFor(status, money.amount), amountPaid: status === 'PAID' ? money.amount : null,
+          currencyCode: money.currency, lineItems: [],
+        });
+      }
+    }
+    return { invoices, creditNotes, problems };
+  }
+
+  // ---- bills ----
+  const BILL_COLUMNS = { due: 'Due On', date: 'Bill Date', reference: 'Reference', contact: 'Supplier Contact, Details', total: 'Total Value', status: 'Status' };
+  function parseBillTable(table) {
+    const problems = [];
+    const bills = [];
+    const { found, missing } = columns(table && table.headers, BILL_COLUMNS);
+    if (missing.length) return { bills, problems: ['bills: missing column ' + missing.join(', ')] };
+    for (const row of (table.rows || [])) {
+      // The list ends with total lines ("GBP Total Unpaid £..."): not bills.
+      if (/(^|\s)(total|sub_total)(\s|$)/.test(String(row.rowClass || ''))) continue;
+      const cells = row.cells || [];
+      const doc = linkId(cells[found.reference], 'bills');
+      if (!doc) { problems.push('bills: a row has no bill link'); continue; }
+      const where = 'bill ' + doc.id;
+      const date = parseDate(cells[found.date] && cells[found.date].text);
+      const dueText = squash(cells[found.due] && cells[found.due].text);
+      const dueDate = dueText ? parseDate(dueText) : null;
+      const money = parseMoney(cells[found.total] && cells[found.total].text);
+      const statusText = squash(cells[found.status] && cells[found.status].text) || squash(String(row.rowClass || '').replace(/_/g, ' '));
+      const status = statusOf(statusText, BILL_STATUSES);
+      const contact = linkId(cells[found.contact], 'contacts');
+      if (!date) problems.push(where + ': date');
+      if (dueText && !dueDate) problems.push(where + ': due date');
+      if (!money) problems.push(where + ': amount_format');
+      if (!status) problems.push(where + ': status "' + statusText.slice(0, 40) + '"');
+      if (!date || !money || !status || (dueText && !dueDate)) continue;
+      // The supplier cell shows "Inc £0.10 VAT" when the bill has VAT; the net figure follows from it only for a
+      // bill in the client's own currency.
+      const vat = squash(cells[found.contact] && cells[found.contact].text).match(/\bInc\s+[£€$]?\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{1,2})?\s+VAT\b/i);
+      const totalTax = vat ? Number(vat[1].replace(/,/g, '') + (vat[2] || '')) : null;
+      const reference = squash(cells[found.reference] && cells[found.reference].text) || null;
+      bills.push({
+        invoiceID: 'bill-' + doc.id, invoiceNumber: reference, reference, type: 'ACCPAY', status,
+        contact: contact ? { contactID: contact.id, name: contact.text || null } : { contactID: null, name: null },
+        date, dueDate: dueDate || date, total: money.amount,
+        subTotal: totalTax != null && !money.currency ? round2(money.amount - totalTax) : null,
+        totalTax: money.currency ? null : (totalTax != null ? totalTax : null),
+        amountDue: dueFor(status, money.amount), currencyCode: money.currency, hasAttachments: Boolean(row.attach), lineItems: [],
+      });
+    }
+    return { bills, problems };
+  }
+
+  // ---- contacts ----
+  // The Contacts page is a set of cards, not a table: the page script gives each card's contact link. The
+  // "active" and "hidden" lists are read separately, which is how a hidden contact is known.
+  function parseContacts(active, hidden) {
+    const problems = [];
+    const byId = new Map();
+    const add = (list, status) => {
+      for (const item of list || []) {
+        const id = String(item && item.id || '');
+        const name = squash(item && item.name);
+        if (!/^\d{1,15}$/.test(id) || !name) { problems.push('contacts: a card without a contact link or name'); continue; }
+        if (!byId.has(id)) byId.set(id, { contactID: id, name: name.slice(0, 255), emailAddress: null, contactStatus: status });
+      }
+    };
+    add(active, 'ACTIVE');
+    add(hidden, 'ARCHIVED');
+    return { contacts: [...byId.values()], problems };
+  }
+
+  // ---- bank accounts (Banking > Bank Accounts) ----
+  const BANK_COLUMNS = { account: 'Account details', approval: 'For approval', unexplained: 'Unexplained', balance: 'Account balance' };
+  function parseBankTable(table) {
+    const problems = [];
+    const accounts = [];
+    const { found, missing } = columns(table && table.headers, BANK_COLUMNS);
+    if (missing.length) return { accounts, problems: ['bank accounts: missing column ' + missing.join(', ')] };
+    const count = cell => { const match = squash(cell && cell.text).match(/^(\d{1,7})\b/); return match ? Number(match[1]) : 0; };
+    for (const row of (table.rows || [])) {
+      const cells = row.cells || [];
+      const link = linkId(cells[found.account], 'bank_accounts');
+      const name = (link && link.text) || squash(cells[found.account] && cells[found.account].text).split(/\s{2,}|\s(?=Primary bank account)/)[0];
+      const balanceText = squash(cells[found.balance] && cells[found.balance].text);
+      const balanceMatch = balanceText.match(/^(.*?)\s*Balance on\s+(\d{2}-\d{2}-\d{4})$/i);
+      const money = parseMoney(balanceMatch ? balanceMatch[1] : balanceText);
+      if (!name) { problems.push('bank accounts: a row without an account name'); continue; }
+      if (!money) { problems.push('bank account ' + name.slice(0, 40) + ': balance'); continue; }
+      accounts.push({
+        accountId: link ? link.id : null, accountName: name.slice(0, 255),
+        forApproval: count(cells[found.approval]), unexplained: count(cells[found.unexplained]),
+        balance: money.amount, currency: money.currency, balanceDate: balanceMatch ? parseDate(balanceMatch[2]) : null,
+      });
+    }
+    return { accounts, problems };
+  }
+
+  // ---- the practice dashboard's client list ----
+  const PRACTICE_COLUMNS = { name: 'Name', relationship: 'Client relationship', status: 'Status' };
+  function parsePracticeClients(table) {
+    const problems = [];
+    const clients = [];
+    const { found, missing } = columns(table && table.headers, PRACTICE_COLUMNS);
+    if (missing.length) return { clients, problems: ['clients: missing column ' + missing.join(', ')] };
+    for (const row of (table.rows || [])) {
+      const cells = row.cells || [];
+      const company = linkId(cells[found.name], 'practice_dashboard/companies');
+      const name = squash(cells[found.name] && cells[found.name].text);
+      if (!company || !name) { problems.push('clients: a row without a client link'); continue; }
+      // Only a client with a "Switch to" link can be opened; a closed one has none.
+      const access = (row.cells || []).map(cell => linkId(cell, 'practice_dashboard/client_access')).find(Boolean);
+      clients.push({
+        id: company.id, name: name.slice(0, 255),
+        status: squash(cells[found.status] && cells[found.status].text) || null,
+        relationship: squash(cells[found.relationship] && cells[found.relationship].text) || null,
+        canOpen: Boolean(access && access.id === company.id),
+      });
+    }
+    return { clients, problems };
+  }
+
+  // "Hi, Hasrat. You are currently viewing the My Test Client account" -> "My Test Client".
+  function viewingName(bannerText) {
+    const match = squash(bannerText).match(/currently viewing the (.+?) account\b/i);
+    return match ? match[1] : null;
+  }
+  // Two names are the same client when they match ignoring case, spaces and punctuation.
+  const sameName = (a, b) => {
+    const norm = value => squash(value).toLowerCase().replace(/[^a-z0-9]+/g, '');
+    return Boolean(norm(a)) && norm(a) === norm(b);
+  };
+
+  // ---- from the page ----
+  // A table element as plain data: its headings (the last heading row: the practice dashboard puts a bulk-action
+  // row above the real one), and for each body row its class, whether it shows a paperclip, and each cell's text
+  // with the links in it (path only, never the query, which can hold a sign-in token). Uses only the element it is
+  // given, so this file still loads without a page.
+  function rawTable(table) {
+    if (!table) return null;
+    const headRows = table.querySelectorAll('thead tr');
+    const headRow = headRows.length ? headRows[headRows.length - 1] : table.querySelector('tr');
+    const headers = headRow ? [...headRow.children].map(cell => squash(cell.textContent)) : [];
+    const rows = [...table.querySelectorAll('tbody tr')].map(tr => ({
+      rowClass: tr.className || '',
+      attach: Boolean(tr.querySelector('.fe-IconV2--basePaperclip, [data-icon="paperclip"]')),
+      cells: [...tr.children].map(td => ({
+        text: squash(td.textContent),
+        links: [...td.querySelectorAll('a[href]')].map(a => ({ path: (a.getAttribute('href') || '').split(/[?#]/)[0], text: squash(a.textContent) })),
+      })),
+    }));
+    return { headers, rows };
+  }
+  // The table whose headings include the given one (a page can hold more than one table).
+  function findTable(doc, heading) {
+    for (const table of doc.querySelectorAll('table')) {
+      const raw = rawTable(table);
+      if (raw.headers.some(name => name.toLowerCase() === heading.toLowerCase())) return table;
+    }
+    return null;
+  }
+
+  const api = {
+    isFreeAgentHost, isSignInHost, isClientAccessId, clientAccessUrl, practiceClientsUrl,
+    parseDate, parseMoney, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
+    viewingName, sameName, rawTable, findTable,
+  };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.AkrioFreeAgentParser = api;
+})(typeof self !== 'undefined' ? self : this);

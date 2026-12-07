@@ -1,0 +1,21 @@
+<%- include('partials/header', { currentPage: 'clients' }) %>
+<%# Add FreeAgent clients from the practice dashboard (public/freeagentScreen.js, routes/freeagentScreen.js). %>
+<div style="max-width: 900px; margin: 24px auto;">
+  <div class="card" data-fa-add data-base-path="<%= basePath %>" data-csrf="<%= csrfToken %>">
+    <div class="card-header" style="background: var(--grey-100);">
+      <h5>Add FreeAgent clients (practice login)</h5>
+      <p style="font-size: 0.8rem; color: #7C8FAC; margin-top: 4px;">
+        Log in to FreeAgent with the practice login in this browser first. The Akrio Verify extension reads the practice dashboard's client list; tick the clients to add. Their books are then read from FreeAgent's own pages, one client at a time, when you click "Read from FreeAgent". Nothing in FreeAgent is changed.
+      </p>
+    </div>
+    <div class="card-body" style="padding: 16px;">
+      <label style="font-size: 0.85rem;">FreeAgent practice address
+        <input type="text" data-fa-practice style="margin-left: 8px; width: 340px;" placeholder="yourpractice.freeagent.com" autocomplete="off">
+      </label>
+      <button type="button" class="btn btn-primary btn-sm" data-fa-load style="margin-left: 8px;">Show the practice's clients</button>
+      <div data-fa-add-out style="margin-top: 16px;"></div>
+    </div>
+  </div>
+</div>
+<script src="<%= basePath %>/freeagentScreen.js?v=1" defer></script>
+<%- include('partials/footer') %>

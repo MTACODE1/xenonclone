@@ -37,8 +37,16 @@ function incrementalSince(orgId, entityType, options) {
   return new Date(new Date(watermark).getTime() - 5 * 60 * 1000);
 }
 
+// A client added through the practice login and read by the browser extension ("fas-<practice client id>",
+// routes/freeagentScreen.js) has no API connection: its documents are whatever the last extension read saved, so
+// every sync of it, the nightly one included, works the checks out again from that saved copy and never calls
+// FreeAgent. An empty list is a real answer there (a client with no credit notes), not missing data.
+const SCREEN_PREFIX = 'fas-';
+const isScreenClient = companyId => String(companyId || '').startsWith(SCREEN_PREFIX);
+
 async function refreshCachedEntities(orgId, runId, entityType, fetcher, options) {
   await hydrateOrgIfEmpty(orgId);
+  if (options.screenRead) return getCachedEntitiesAsync(orgId, entityType);
   if (options.cacheOnly) {
     const cached = await getCachedEntitiesAsync(orgId, entityType);
     if (!cached.length) throw new Error(`No cached ${entityType} data is available`);
@@ -83,6 +91,13 @@ async function runFreeAgentSync(companyId, progressCallback, options = {}) {
   if (!org) throw new Error('Organisation not found');
   const orgId = org.id;
   const runId = options.runId;
+  if (isScreenClient(companyId)) {
+    await hydrateOrgIfEmpty(orgId);
+    if (!(await require('../db/freeagentScreenReads').hasScreenRead(orgId))) {
+      throw new Error('This FreeAgent client has not been read yet. Click "Read from FreeAgent" on its page (the Akrio Verify extension and the practice login are needed).');
+    }
+    options = { ...options, screenRead: true };
+  }
 
   // No FreeAgent equivalent wired up yet for lock date / financial year end (Stage 2) — resolve
   // against whatever period the caller asked for with no lock-date override, same as a Xero
@@ -123,4 +138,4 @@ async function runFreeAgentSync(companyId, progressCallback, options = {}) {
   });
 }
 
-module.exports = { syncFreeAgentOrganisation };
+module.exports = { syncFreeAgentOrganisation, isScreenClient, SCREEN_PREFIX };

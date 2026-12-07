@@ -22,10 +22,14 @@
     if (!data || data.source !== FROM_PAGE || typeof data.requestId !== 'string') return;
     if (data.type === 'PING') {
       reply({ type: 'PONG', requestId: data.requestId, version: chrome.runtime.getManifest().version });
-    } else if (data.type === 'READ_BANK_PAGE' || data.type === 'READ_BANK_LINES' || data.type === 'READ_ZOHO_BANKING') {
+    } else if (['READ_BANK_PAGE', 'READ_BANK_LINES', 'READ_ZOHO_BANKING', 'READ_FREEAGENT_CLIENTS', 'READ_FREEAGENT'].includes(data.type)) {
       activeRequestId = data.requestId;
       // Only the fields each request needs are passed on; the service worker checks them again.
-      const request = data.type === 'READ_ZOHO_BANKING'
+      const request = data.type === 'READ_FREEAGENT'
+        ? { type: 'READ_FREEAGENT', practiceHost: data.practiceHost, clientId: data.clientId, name: data.name, clientHost: data.clientHost }
+        : data.type === 'READ_FREEAGENT_CLIENTS'
+          ? { type: 'READ_FREEAGENT_CLIENTS', practiceHost: data.practiceHost }
+          : data.type === 'READ_ZOHO_BANKING'
         ? { type: 'READ_ZOHO_BANKING', orgId: data.orgId, booksHost: data.booksHost }
         : data.type === 'READ_BANK_LINES'
           ? { type: 'READ_BANK_LINES', shortCode: data.shortCode, accountName: data.accountName }

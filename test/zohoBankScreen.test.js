@@ -421,14 +421,16 @@ test('a Zoho read without the Zoho permission opens the allow page and reads not
     { ok: false, error: 'bad_short_code', message: 'This client has no valid Xero short code.' });
 });
 
-test('the manifest keeps exactly the Xero sites as required and asks for the Zoho sites only as optional', () => {
+test('the manifest keeps exactly the Xero sites as required and asks for the Zoho and FreeAgent sites only as optional', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '1.5.2');
+  assert.equal(manifest.version, '1.6.0');
   assert.deepEqual(manifest.permissions, ['scripting', 'storage']);
   // Required sites unchanged from 1.4.3: a new required site makes Chrome disable the extension on update until
   // each user approves it, which would stop the Xero reads.
   assert.deepEqual(manifest.host_permissions, ['https://go.xero.com/*', 'https://login.xero.com/*']);
-  for (const host of manifest.optional_host_permissions) {
+  // FreeAgent (1.6.0): one optional pattern for the practice's and its clients' own <name>.freeagent.com hosts.
+  assert.equal(manifest.optional_host_permissions.filter(host => /freeagent/.test(host)).join(), 'https://*.freeagent.com/*');
+  for (const host of manifest.optional_host_permissions.filter(host => !/freeagent/.test(host))) {
     assert.match(host, /^https:\/\/(books|accounts)\.(zoho\.(com|eu|in|com\.au|jp|sa|uk|ae|com\.cn)|zohocloud\.ca)\/\*$/, host);
   }
   for (const host of zoho.BOOKS_HOSTS) {

@@ -4,6 +4,7 @@
 // A third reads a Zoho Books client's Banking page the same way (readZohoBanking); the Xero reads are unchanged.
 importScripts('parser.js');
 importScripts('zoho-parser.js');
+importScripts('freeagent-parser.js');
 
 const ALLOWED_SENDERS = ['https://wf.morethanaccountants.co.uk/akrio-verify/'];
 const LOAD_TIMEOUT_MS = 60000;
@@ -25,7 +26,7 @@ const STATUS_LOOK = {
 };
 // Only faults that need a fix in the extension turn it red. A page that did not load, a redirect or a slow
 // Xero are amber: trying again usually works.
-const FAULTS = new Set(['page_changed', 'extension_error', 'unsupported_format']); // unsupported_format: Zoho only
+const FAULTS = new Set(['page_changed', 'extension_error', 'unsupported_format']); // unsupported_format: Zoho and FreeAgent
 function statusOf(result) {
   if (result && result.ok) return 'ok';
   return FAULTS.has(result && result.error) ? 'fault' : 'attention';
@@ -38,14 +39,14 @@ function showStatus(state) {
   // UK order whatever the computer's language: toLocaleString() alone showed 11/24/2026 on a US-English Chrome.
   const when = new Date(state.at).toLocaleString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   // The last read may have been of Zoho Books; a state saved by an older version has no ledger and was Xero.
-  const ledger = state.ledger === 'zoho' ? 'Zoho Books' : 'Xero';
+  const ledger = state.ledger === 'zoho' ? 'Zoho Books' : state.ledger === 'freeagent' ? 'FreeAgent' : 'Xero';
   chrome.action.setTitle({ title: state.status === 'ok'
     ? 'Akrio Verify: last ' + ledger + ' read worked (' + when + ').'
     : 'Akrio Verify: last ' + ledger + ' read failed (' + when + '). ' + String(state.message || '').slice(0, 400) }).catch(() => {});
 }
 async function recordStatus(result, ledger) {
   const state = { status: statusOf(result), error: (result && result.error) || null, message: (result && result.message) || null, at: Date.now() };
-  if (ledger === 'zoho') state.ledger = 'zoho';
+  if (ledger === 'zoho' || ledger === 'freeagent') state.ledger = ledger;
   showStatus(state);
   try { await chrome.storage.local.set({ lastStatus: state }); } catch (error) { /* the icon still shows it */ }
 }
@@ -277,8 +278,10 @@ const zohoPageChanged = problems => (problems.length && problems.every(problem =
 // stop every Xero read. So the first Zoho read opens the extension's own "allow Zoho Books" page (Chrome only asks
 // for new sites from a click there) and reports that access is needed; nothing is read until it is granted.
 const ZOHO_ACCESS_NEEDED = 'The extension needs your permission to open Zoho Books. A tab has opened: click "Allow Zoho Books" there, then try again.';
+// Only Zoho's own sites: FreeAgent's site is optional too (since 1.6.0) and is asked for separately.
+const zohoOrigins = () => (chrome.runtime.getManifest().optional_host_permissions || []).filter(origin => /zoho/i.test(origin));
 async function hasZohoAccess() {
-  const origins = chrome.runtime.getManifest().optional_host_permissions || [];
+  const origins = zohoOrigins();
   try { return Boolean(origins.length) && await chrome.permissions.contains({ origins }); } catch (error) { return false; }
 }
 
@@ -339,14 +342,172 @@ async function readZohoBanking(orgId, booksHost, progress = () => {}) {
   }
 }
 
+// ---- FreeAgent (practice login) ----
+// FreeAgent clients are read from the practice dashboard with the staff member's own practice login: the practice's
+// "Switch to" link (/practice_dashboard/client_access/<id>) opens one client at a time on its own
+// <client>.freeagent.com host, and freeagent-read.js then reads that client's invoice, bill, contact and bank lists.
+// FreeAgent keeps one client open per login: opening the next client's "Switch to" link moves the login there.
+// Nothing is clicked, submitted, exported or changed, and FreeAgent's API is not used. The FreeAgent site is an
+// optional permission, asked for on the extension's own page the first time, like Zoho's.
+const FREEAGENT_ORIGINS = ['https://*.freeagent.com/*'];
+const FREEAGENT_DEADLINE_MS = 10 * 60 * 1000; // a large client's lists take a few minutes at a polite pace
+const FREEAGENT_NOT_SIGNED_IN = 'Log in to FreeAgent with the practice login in this browser, then try again.';
+const FREEAGENT_ACCESS_NEEDED = 'The extension needs your permission to open FreeAgent. A tab has opened: click "Allow FreeAgent" there, then try again.';
+async function hasFreeAgentAccess() {
+  try { return await chrome.permissions.contains({ origins: FREEAGENT_ORIGINS }); } catch (error) { return false; }
+}
+const freeAgentPageChanged = problems => (problems.length && problems.every(problem => / amount_format$/.test(problem)) ? {
+  ok: false, error: 'unsupported_format', problems: problems.slice(0, 20),
+  message: 'FreeAgent shows this client\'s amounts in a format the extension cannot read yet, so nothing was saved. Please tell Aditya. ('
+    + problems.slice(0, 5).join('; ').slice(0, 300) + ')',
+} : {
+  ok: false, error: 'page_changed', problems: problems.slice(0, 20),
+  message: 'FreeAgent has changed a page the extension reads, so nothing was saved. Akrio Verify needs an update; please tell Aditya. ('
+    + problems.slice(0, 5).join('; ').slice(0, 300) + ')',
+});
+
+// Waits until the tab has finished loading somewhere other than the practice's "Switch to" address (FreeAgent
+// redirects through it), up to a minute. Returns the URL it settled on, or null.
+async function waitForFreeAgentLanding(tabId, practiceHost) {
+  const started = Date.now();
+  let last = null;
+  while (Date.now() - started < LOAD_TIMEOUT_MS) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    let tab;
+    try { tab = await chrome.tabs.get(tabId); } catch (error) { return null; }
+    let url;
+    try { url = new URL(tab.url || tab.pendingUrl || ''); } catch (error) { continue; }
+    last = url;
+    const switching = url.host === practiceHost && /^\/practice_dashboard\/client_access\//.test(url.pathname);
+    if (tab.status === 'complete' && !switching) return url;
+  }
+  return last;
+}
+const isFreeAgentLogin = url => Boolean(url) && (self.AkrioFreeAgentParser.isSignInHost(url.host) || /^\/login\/?$/.test(url.pathname));
+
+async function openFreeAgentTab(url) {
+  if (!(await hasFreeAgentAccess())) {
+    await chrome.tabs.create({ url: chrome.runtime.getURL('freeagent-access.html'), active: true }).catch(() => {});
+    return { failed: fail('freeagent_access_needed', FREEAGENT_ACCESS_NEEDED) };
+  }
+  return { tab: await chrome.tabs.create({ url, active: false }) };
+}
+
+// The practice's client list (every client the practice login can see), for choosing which to add to Verify.
+async function readFreeAgentClients(practiceHost, progress = () => {}) {
+  const fa = self.AkrioFreeAgentParser;
+  if (!fa.isFreeAgentHost(practiceHost)) return fail('bad_practice', 'No valid FreeAgent practice address was given.');
+  let tab;
+  try {
+    progress('opening');
+    const opened = await openFreeAgentTab(fa.practiceClientsUrl(practiceHost, 1));
+    if (opened.failed) return opened.failed;
+    tab = opened.tab;
+    await waitForLoad(tab.id);
+    const landed = new URL((await chrome.tabs.get(tab.id)).url || 'about:blank');
+    if (isFreeAgentLogin(landed)) return fail('not_signed_in', FREEAGENT_NOT_SIGNED_IN);
+    if (landed.host !== practiceHost || !/^\/practice_dashboard\//.test(landed.pathname)) {
+      return fail('unexpected_page', 'FreeAgent did not open the practice dashboard. Check the practice login.');
+    }
+    progress('reading');
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['freeagent-parser.js'] });
+    const [injected] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: async () => {
+        const parser = self.AkrioFreeAgentParser;
+        const clients = [];
+        const problems = [];
+        const seen = new Set();
+        for (let number = 1; number <= 50; number++) {
+          await new Promise(resolve => setTimeout(resolve, 350));
+          const response = await fetch('/practice_dashboard/companies?per_page=100&page=' + number, { credentials: 'include' });
+          if (new URL(response.url).pathname === '/login') return { signedOut: true };
+          const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+          const parsed = parser.parsePracticeClients(parser.rawTable(parser.findTable(doc, 'Client relationship')));
+          problems.push(...parsed.problems);
+          let fresh = 0;
+          for (const client of parsed.clients) if (!seen.has(client.id)) { seen.add(client.id); fresh++; clients.push(client); }
+          if (!fresh) break;
+        }
+        return { clients, problems };
+      },
+    });
+    const page = injected && injected.result;
+    if (!page) return fail('not_readable', 'FreeAgent\'s practice dashboard could not be read.');
+    if (page.signedOut) return fail('not_signed_in', FREEAGENT_NOT_SIGNED_IN);
+    if (page.problems.length) return freeAgentPageChanged(page.problems);
+    if (!page.clients.length) return freeAgentPageChanged(['clients: no clients found']);
+    return { ok: true, practiceHost, clients: page.clients };
+  } catch (error) {
+    if (error && error.message === 'timeout') return fail('timeout', 'FreeAgent took too long to load.');
+    return fail('extension_error', 'FreeAgent could not be read: ' + String((error && error.message) || error).slice(0, 200));
+  } finally {
+    if (tab && tab.id != null) chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+// One client's books. name is the client's name in Verify and clientHost the FreeAgent address it was read from
+// before (null the first time): the tab must land on that client, or nothing is returned.
+async function readFreeAgentClient(practiceHost, clientId, name, clientHost, progress = () => {}) {
+  const fa = self.AkrioFreeAgentParser;
+  if (!fa.isFreeAgentHost(practiceHost)) return fail('bad_practice', 'No valid FreeAgent practice address was given.');
+  if (!fa.isClientAccessId(String(clientId || ''))) return fail('bad_client', 'This client has no valid FreeAgent client id.');
+  if (clientHost != null && !fa.isFreeAgentHost(clientHost)) return fail('bad_client', 'This client\'s FreeAgent address is not valid.');
+  let tab;
+  try {
+    progress('opening');
+    const opened = await openFreeAgentTab(fa.clientAccessUrl(practiceHost, String(clientId)));
+    if (opened.failed) return opened.failed;
+    tab = opened.tab;
+    const landed = await waitForFreeAgentLanding(tab.id, practiceHost);
+    if (!landed) return fail('timeout', 'FreeAgent took too long to open this client.');
+    if (isFreeAgentLogin(landed)) return fail('not_signed_in', FREEAGENT_NOT_SIGNED_IN);
+    if (landed.host === practiceHost || !fa.isFreeAgentHost(landed.host)) {
+      return fail('no_access', 'FreeAgent did not open this client from the practice dashboard. Check that the practice login can switch to it.');
+    }
+    if (clientHost && landed.host !== clientHost) {
+      return fail('wrong_organisation', 'FreeAgent opened a different client than the one read before. Nothing was saved.');
+    }
+    progress('reading');
+    const [injected] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['freeagent-parser.js', 'freeagent-read.js'] });
+    const page = injected && injected.result;
+    if (!page) return fail('not_readable', 'FreeAgent\'s pages could not be read.');
+    if (!page.ok) {
+      if (page.error === 'not_signed_in') return fail('not_signed_in', FREEAGENT_NOT_SIGNED_IN);
+      if (page.error === 'wrong_organisation') return fail('wrong_organisation', 'FreeAgent moved to another client while reading. Nothing was saved; try again.');
+      return fail('not_readable', 'FreeAgent\'s pages could not be read (' + String(page.detail || '').slice(0, 120) + ').');
+    }
+    if (page.host !== landed.host) return fail('wrong_organisation', 'FreeAgent moved to another client while reading. Nothing was saved; try again.');
+    // The banner FreeAgent shows a practice user names the client being viewed: it must be this client.
+    if (!page.viewing || !fa.sameName(page.viewing, name)) {
+      return fail('wrong_organisation', 'FreeAgent opened "' + String(page.viewing || 'an unnamed client').slice(0, 80)
+        + '", not "' + String(name || '').slice(0, 80) + '". Nothing was saved.');
+    }
+    if (page.problems.length) return freeAgentPageChanged(page.problems);
+    if (page.truncated.length) return fail('too_large', 'This client has more ' + page.truncated.join(' and ') + ' than the extension reads in one go. Nothing was saved; please tell Aditya.');
+    return {
+      ok: true,
+      reading: {
+        clientId: String(clientId), practiceHost, clientHost: landed.host, viewing: page.viewing,
+        invoices: page.invoices, creditNotes: page.creditNotes, bills: page.bills, contacts: page.contacts, bankAccounts: page.bankAccounts,
+      },
+    };
+  } catch (error) {
+    if (error && error.message === 'timeout') return fail('timeout', 'FreeAgent took too long to load.');
+    return fail('extension_error', 'FreeAgent could not be read: ' + String((error && error.message) || error).slice(0, 200));
+  } finally {
+    if (tab && tab.id != null) chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
 // One read can never hold up the ones after it. Chrome may pause a background tab (for example while the
 // computer is busy or the window is hidden), and then the page script never finishes; without a deadline
 // every later client would wait behind it and the whole run would stall.
 const READ_DEADLINE_MS = 110000;
-function withDeadline(work, slowMessage = 'Xero took too long to load.') {
+function withDeadline(work, slowMessage = 'Xero took too long to load.', deadlineMs = READ_DEADLINE_MS) {
   let timer;
   const deadline = new Promise(resolve => {
-    timer = setTimeout(() => resolve(fail('timeout', slowMessage)), READ_DEADLINE_MS);
+    timer = setTimeout(() => resolve(fail('timeout', slowMessage)), deadlineMs);
   });
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
 }
@@ -355,11 +516,20 @@ let queue = Promise.resolve();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const fromVerify = sender.id === chrome.runtime.id && typeof sender.url === 'string'
     && ALLOWED_SENDERS.some(prefix => sender.url.startsWith(prefix));
-  if (!fromVerify || !message || !['READ_BANK_PAGE', 'READ_BANK_LINES', 'READ_ZOHO_BANKING'].includes(message.type)) return false;
+  if (!fromVerify || !message || !['READ_BANK_PAGE', 'READ_BANK_LINES', 'READ_ZOHO_BANKING', 'READ_FREEAGENT_CLIENTS', 'READ_FREEAGENT'].includes(message.type)) return false;
   // Stage updates go only to the Verify tab that asked; a closed tab simply misses them.
   const progress = stage => {
     if (sender.tab && sender.tab.id != null) chrome.tabs.sendMessage(sender.tab.id, { type: 'READ_PROGRESS', stage }).catch(() => {});
   };
+  if (message.type === 'READ_FREEAGENT_CLIENTS' || message.type === 'READ_FREEAGENT') {
+    const answerFreeAgent = async result => { await recordStatus(result, 'freeagent'); sendResponse(result); };
+    const work = message.type === 'READ_FREEAGENT'
+      ? () => readFreeAgentClient(message.practiceHost, message.clientId, message.name, message.clientHost, progress)
+      : () => readFreeAgentClients(message.practiceHost, progress);
+    queue = queue.then(() => withDeadline(work(), 'FreeAgent took too long to load.', FREEAGENT_DEADLINE_MS))
+      .then(answerFreeAgent, () => answerFreeAgent(fail('extension_error', 'Unexpected error.')));
+    return true; // answer asynchronously
+  }
   if (message.type === 'READ_ZOHO_BANKING') {
     const answerZoho = async result => { await recordStatus(result, 'zoho'); sendResponse(result); };
     queue = queue.then(() => withDeadline(readZohoBanking(message.orgId, message.booksHost, progress), 'Zoho Books took too long to load.'))

@@ -92,6 +92,12 @@
        style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 12px 0;"></div>
   <script src="<%= basePath %>/zohoBankScreen.js?v=1" defer></script>
   <%_ } _%>
+  <%_ /* FreeAgent (practice login) panel only when this staff member has such a client, so the page is otherwise unchanged. */ _%>
+  <%_ if (orgs.some(o => !o.xero_tenant_id && /^fas-\d{1,12}$/.test(String(o.freeagent_company_id || '')))) { _%>
+  <div data-fa-all data-base-path="<%= basePath %>" data-csrf="<%= csrfToken %>"
+       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 12px 0;"></div>
+  <script src="<%= basePath %>/freeagentScreen.js?v=1" defer></script>
+  <%_ } _%>
 
   <div class="table-wrap">
     <table class="data-table" id="clientTable">
@@ -224,6 +230,7 @@
       <a href="<%= basePath %>/auth/connect" class="provider-btn provider-xero">Connect to Xero</a>
       <% if (ledgerReady('quickbooks')) { %><a href="<%= basePath %>/auth/quickbooks/connect" class="provider-btn provider-xero">Connect to QuickBooks</a><% } else { %><button type="button" class="provider-btn provider-disabled" disabled title="Waiting for the QuickBooks app keys">Connect to QuickBooks</button><% } %>
       <a href="<%= basePath %>/auth/freeagent/connect" class="provider-btn provider-xero">Connect to FreeAgent</a>
+      <a href="<%= basePath %>/freeagent-clients" class="provider-btn provider-xero" title="Pick clients from the FreeAgent practice dashboard; the Akrio Verify extension reads them through your practice login">Add FreeAgent clients (practice login)</a>
 <% if (process.env.FREEAGENT_PRACTICE_CLIENT_ID && process.env.FREEAGENT_PRACTICE_CLIENT_SECRET && process.env.FREEAGENT_PRACTICE_REDIRECT_URI) { %>      <a href="<%= basePath %>/auth/freeagent/practice/connect" class="provider-btn provider-xero" title="Sign in once with the practice login and pick the clients to add">Connect FreeAgent practice (many clients)</a>
 <% } %>      <% if (ledgerReady('zoho')) { %><a href="<%= basePath %>/auth/zoho/connect" class="provider-btn provider-xero">Connect to Zoho Books</a><% } else { %><button type="button" class="provider-btn provider-disabled" disabled title="Waiting for the Zoho Books app keys">Connect to Zoho Books</button><% } %>
       <button type="button" class="provider-btn provider-disabled" disabled title="Coming soon">Connect to Sage</button>
