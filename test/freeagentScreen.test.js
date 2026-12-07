@@ -333,6 +333,10 @@ function harness({ role = 'admin', access = true, orgName = 'Made Up One Ltd', s
     drainCacheSaves: async () => {},
     rememberScreenClient: async (orgId, info) => { calls.added.push(['remember', orgId, info.clientId, info.practiceHost]); screen.set(orgId, { org_id: orgId, client_id: info.clientId, practice_host: info.practiceHost, client_host: null }); },
     getScreenClients: async () => screen,
+    getScreenClientOrgs: async () => [...screen.values()].map(row => {
+      const org = [...orgs.values()].find(o => o.id === row.org_id);
+      return { ...org, ...row, last_read_complete: 0 };
+    }),
     getScreenClient: async orgId => screen.get(orgId) || null,
     setClientHost: async (orgId, host) => calls.hosts.push([orgId, host]),
     saveScreenRead: async (orgId, reading, staff) => { calls.saved.push([orgId, reading.invoices.length, staff.id]); return 77; },
@@ -400,4 +404,11 @@ test('route: the client list for the extension, and ids', async () => {
   for (const org of [{ freeagent_company_id: '35963' }, { freeagent_company_id: 'fap-made-up' }, { freeagent_company_id: 'zoho-60012345678' }, { xero_tenant_id: 't', freeagent_company_id: 'fas-1' }]) {
     assert.equal(clientIdOf(org), null);
   }
+});
+
+test('route: the client list is read without loading every Verify client, and a staff member sees only their clients', async () => {
+  const allowed = harness({ role: 'staff', access: true });
+  assert.deepEqual((await call(allowed.app, 'GET', '/fa/organisations')).body.organisations.map(o => o.tenantId), ['fas-175741']);
+  const refused = harness({ role: 'staff', access: false });
+  assert.deepEqual((await call(refused.app, 'GET', '/fa/organisations')).body.organisations, []);
 });

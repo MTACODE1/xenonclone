@@ -21,9 +21,9 @@ const clientIdOf = org => {
 
 function createFreeAgentScreenRouter(deps) {
   const {
-    getAllOrganisations, getOrganisationByTenantId, getOrganisationByFreeAgentCompanyId, upsertFreeAgentOrganisation,
+    getOrganisationByTenantId, getOrganisationByFreeAgentCompanyId, upsertFreeAgentOrganisation,
     staffHasOrgAccess, toggleStaffOrgAccess, mergeEntityCacheAsync, drainCacheSaves,
-    rememberScreenClient, getScreenClients, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead,
+    rememberScreenClient, getScreenClients, getScreenClientOrgs, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead,
     startChecks, defaultPracticeHost, updateOrganisationAccountingSettings,
   } = deps;
   const router = express.Router();
@@ -71,14 +71,14 @@ function createFreeAgentScreenRouter(deps) {
   // The FreeAgent clients this staff member may read, with what the extension needs to open each one.
   router.get('/organisations', async (req, res, next) => {
     try {
-      const screen = await getScreenClients();
+      const manager = isStaffManager(req.session.staffRole);
       const organisations = [];
-      for (const org of await getAllOrganisations()) {
-        const clientId = clientIdOf(org);
-        const row = clientId && screen.get(org.id);
-        if (!row || org.connection_status !== 'connected' || !(await canAccess(req, org.id))) continue;
+      for (const row of await getScreenClientOrgs()) {
+        const clientId = clientIdOf(row);
+        if (!clientId || row.connection_status !== 'connected') continue;
+        if (!manager && !(await staffHasOrgAccess(req.session.staffId, row.id))) continue;
         organisations.push({
-          tenantId: org.freeagent_company_id, name: org.name, clientId, practiceHost: row.practice_host, clientHost: row.client_host,
+          tenantId: row.freeagent_company_id, name: row.name, clientId, practiceHost: row.practice_host, clientHost: row.client_host,
           lastReadAt: row.last_read_at ? new Date(row.last_read_at).toISOString() : null,
           lastReadComplete: Boolean(Number(row.last_read_complete)),
         });

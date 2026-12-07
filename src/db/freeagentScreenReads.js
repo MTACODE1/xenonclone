@@ -65,6 +65,22 @@ async function getScreenClients({ pool = getPool() } = {}) {
   return new Map(rows.map(row => [row.org_id, row]));
 }
 
+// The practice-login clients with what the extension needs to read each, in one query: only these clients and
+// their latest read, not every Verify client with its health score (that took about 33 s, near the 60 s limit).
+async function getScreenClientOrgs({ pool = getPool() } = {}) {
+  await ensureTables(pool);
+  const [rows] = await pool.query(`
+    SELECT o.id, o.name, o.freeagent_company_id, o.xero_tenant_id, o.connection_status,
+           c.client_id, c.practice_host, c.client_host,
+           r.read_at AS last_read_at, (r.year_end_month IS NOT NULL) AS last_read_complete
+    FROM akrio_freeagent_screen_clients c
+    JOIN akrio_organisations o ON o.id = c.org_id
+    LEFT JOIN (SELECT org_id, MAX(id) AS id FROM akrio_freeagent_screen_reads GROUP BY org_id) latest ON latest.org_id = c.org_id
+    LEFT JOIN akrio_freeagent_screen_reads r ON r.id = latest.id
+    ORDER BY o.name`);
+  return rows;
+}
+
 async function getScreenClient(orgId, { pool = getPool() } = {}) {
   return (await getScreenClients({ pool })).get(orgId) || null;
 }
@@ -111,5 +127,5 @@ async function hasScreenRead(orgId, { pool = getPool() } = {}) {
 }
 
 module.exports = {
-  ensureTables, rememberScreenClient, getScreenClients, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead, hasScreenRead,
+  ensureTables, rememberScreenClient, getScreenClients, getScreenClientOrgs, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead, hasScreenRead,
 };
