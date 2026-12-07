@@ -197,3 +197,20 @@ test('which clients get period views: Xero, QuickBooks and Zoho yes; FreeAgent n
   assert.equal(supportsPeriodViews({ xero_tenant_id: null, freeagent_company_id: 'qbo-9130000000' }), true);
   assert.equal(supportsPeriodViews({ xero_tenant_id: null, freeagent_company_id: '123456' }), false);
 });
+
+test('a Zoho client with no invoices (only its chart of accounts) can still have a period worked out from stored data', async () => {
+  const { canRecalculateFromStoredData } = require('../src/routes/client');
+  const db = getDb();
+  db.pragma('foreign_keys = OFF');
+  const recent = new Date().toISOString();
+  const other = { key: 'previous_month:2026-11-01:2026-11-30' };
+  const zoho = { id: 9401, freeagent_company_id: 'zoho-600000011', period_key: 'since_lock_date:2000-01-01:2026-12-07', last_synced_at: recent };
+  db.prepare("INSERT OR REPLACE INTO xero_entity_cache (org_id, entity_type, entity_id, json, fetched_at) VALUES (9401, 'organisation', 'zoho-600000011', '{}', ?)").run(recent);
+  assert.equal(await canRecalculateFromStoredData(zoho, other), true, 'stored read status is enough for a ledger client');
+  // A Xero client still needs its stored invoices, as before.
+  const xero = { id: 9402, xero_tenant_id: 'made-up', freeagent_company_id: null, period_key: zoho.period_key, last_synced_at: recent };
+  db.prepare("INSERT OR REPLACE INTO xero_entity_cache (org_id, entity_type, entity_id, json, fetched_at) VALUES (9402, 'organisation', 'made-up', '{}', ?)").run(recent);
+  assert.equal(await canRecalculateFromStoredData(xero, other), false);
+  // Old data is still refused.
+  assert.equal(await canRecalculateFromStoredData({ ...zoho, last_synced_at: '2026-01-01T00:00:00Z' }, other), false);
+});

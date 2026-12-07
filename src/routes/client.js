@@ -1002,6 +1002,12 @@ async function canRecalculateFromStoredData(org, resolvedPeriod) {
   const syncedAt = org.last_synced_at ? new Date(org.last_synced_at).getTime() : 0;
   if (!syncedAt || Date.now() - syncedAt > STORED_DATA_MAX_AGE_MS) return false;
   await hydrateOrgIfEmpty(org.id);
+  // A QuickBooks or Zoho client with no invoices at all (one Zoho client has only its chart of accounts) still has its
+  // stored read status and documents of other kinds; any of them means the last sync's data is stored (as ledgerSync's
+  // cache-only run accepts). Before, such a client was told its data was "more than two days old" (7 Dec 2026).
+  if (ledgerOfIdentifier(org.freeagent_company_id)) {
+    return ['invoice', 'contact', 'credit_note', 'organisation'].some(type => Boolean(getEntityCacheWatermark(org.id, type)));
+  }
   return Boolean(getEntityCacheWatermark(org.id, 'invoice'));
 }
 
@@ -1196,3 +1202,4 @@ router.get('/:tenantId/report.pdf', async (req, res) => {
 
 module.exports = router;
 module.exports.supportsPeriodViews = supportsPeriodViews; // for the tests
+module.exports.canRecalculateFromStoredData = canRecalculateFromStoredData; // for the tests
