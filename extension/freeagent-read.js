@@ -50,6 +50,7 @@
     out.truncated = true;
     return out;
   }
+  // The row's own document link (invoices/123 or credit_notes/123: both are in the invoice list).
   const firstLink = pattern => row => {
     for (const cell of row.cells) for (const link of cell.links) { const match = link.path.match(pattern); if (match) return match[1]; }
     return null;
@@ -80,7 +81,7 @@
     result.viewing = parser.viewingName((overview.body && overview.body.textContent) || '');
 
     const invoiceTable = await allPages(n => '/invoices?view=all&per_page=100&page=' + n,
-      doc => parser.findTable(doc, 'Total value'), firstLink(/^\/invoices\/(\d+)$/));
+      doc => parser.findTable(doc, 'Total value'), firstLink(/^\/((?:invoices|credit_notes)\/\d+)$/));
     const billTable = await allPages(n => '/bills?view=all&period=all&per_page=100&page=' + n,
       doc => parser.findTable(doc, 'Bill Date'), firstLink(/^\/bills\/(\d+)$/));
     const active = await contactCards('active');

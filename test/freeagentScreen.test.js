@@ -21,7 +21,7 @@ const INVOICES = {
       cell('Made Up Two Ltd', [link('/contacts/202', 'Made Up Two Ltd')]), cell('5,100.00'), cell('Draft'), cell('Actions')]),
     row([cell('Select row 103'), cell('18-01-2024'), cell('17-02-2024'), cell('Invoice INV111', [link('/invoices/103', 'Invoice INV111')]),
       cell('Made Up Three Ltd', [link('/contacts/203', 'Made Up Three Ltd')]), cell('1,548.00'), cell('Paid on – 19-01-2024'), cell('Actions')]),
-    row([cell('Select row 104'), cell('23-12-2025'), cell('23-12-2025'), cell('Credit Note Q12/ 2', [link('/invoices/104', 'Credit Note Q12/ 2')]),
+    row([cell('Select row 104'), cell('23-12-2025'), cell('23-12-2025'), cell('Credit Note Q12/ 2', [link('/credit_notes/104', 'Credit Note Q12/ 2')]),
       cell('Made Up Four Ltd', [link('/contacts/204', 'Made Up Four Ltd')]), cell('-120.00'), cell('Overdue – due 12 months ago'), cell('Actions')]),
     row([cell('Select row 105'), cell('19-09-2024'), cell('19-10-2024'), cell('Invoice R-2024-9-19', [link('/invoices/105', 'Invoice R-2024-9-19')]),
       cell('Made Up Five Ltd', [link('/contacts/205', 'Made Up Five Ltd')]),
@@ -89,6 +89,9 @@ test('invoice list: an unknown status, a bad date or a renamed column is a probl
   const result = parser.parseInvoiceTable(odd);
   assert.deepEqual(result.problems, ['invoice 101: status "Disputed"', 'invoice 102: date']);
   assert.equal(result.invoices.length, 2);
+  const mixed = JSON.parse(JSON.stringify(INVOICES));
+  mixed.rows[0].cells[3].links[0].path = '/credit_notes/101';
+  assert.deepEqual(parser.parseInvoiceTable(mixed).problems, ['credit note 101: link and reference disagree']);
   const renamed = { ...INVOICES, headers: INVOICES.headers.map(h => (h === 'Total value' ? 'Amount' : h)) };
   assert.deepEqual(parser.parseInvoiceTable(renamed).problems, ['invoices: missing column Total value']);
 });

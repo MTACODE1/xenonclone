@@ -107,11 +107,15 @@
     if (missing.length) return { invoices, creditNotes, problems: ['invoices: missing column ' + missing.join(', ')] };
     for (const row of (table.rows || [])) {
       const cells = row.cells || [];
-      const doc = linkId(cells[found.reference], 'invoices');
-      if (!doc) { problems.push('invoices: a row has no invoice link'); continue; }
-      const where = 'invoice ' + doc.id;
+      // An invoice links to /invoices/<id>, a credit note (same list) to /credit_notes/<id>.
+      const invoiceLink = linkId(cells[found.reference], 'invoices');
+      const creditLink = invoiceLink ? null : linkId(cells[found.reference], 'credit_notes');
+      const doc = invoiceLink || creditLink;
+      if (!doc) { problems.push('invoices: a row has no invoice or credit note link'); continue; }
       const referenceText = squash(cells[found.reference] && cells[found.reference].text);
-      const isCredit = /^credit note\b/i.test(referenceText);
+      const isCredit = Boolean(creditLink);
+      const where = (isCredit ? 'credit note ' : 'invoice ') + doc.id;
+      if (isCredit !== /^credit note\b/i.test(referenceText)) { problems.push(where + ': link and reference disagree'); continue; }
       const reference = referenceText.replace(/^(invoice|credit note)\s*/i, '') || null;
       const date = parseDate(cells[found.date] && cells[found.date].text);
       const dueText = squash(cells[found.due] && cells[found.due].text);
