@@ -433,6 +433,23 @@
     return { yearEnd: { day: Number(date.slice(8, 10)), month: Number(date.slice(5, 7)) }, problems: [] };
   }
 
+  // ---- the daily run ----
+  // The next time the daily FreeAgent read is due, in the computer's own time: today at hour:minute if that is still
+  // ahead, else tomorrow. (A run missed while Chrome was closed is caught up separately, once a day.)
+  function nextDailyRun(now, hour = 8, minute = 0) {
+    const at = new Date(now);
+    at.setHours(hour, minute, 0, 0);
+    if (at.getTime() <= now) at.setDate(at.getDate() + 1);
+    return at.getTime();
+  }
+  // The computer's own date ("2026-12-07"), so a run counts once per day whatever time it happened.
+  function localDay(now) {
+    const d = new Date(now);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  // Due when today's run has not happened and it is past the hour.
+  const dailyRunDue = (now, lastDay, hour = 8) => localDay(now) !== lastDay && new Date(now).getHours() >= hour;
+
   // ---- from the page ----
   // A table element as plain data: its headings (the last heading row: the practice dashboard puts a bulk-action
   // row above the real one), and for each body row its class, whether it shows a paperclip, and each cell's text
@@ -466,6 +483,7 @@
     isFreeAgentHost, isSignInHost, isClientAccessId, clientAccessUrl, practiceClientsUrl,
     parseDate, parseMoney, isDateFormat, dateFormatFrom, DATE_FORMATS, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
     viewingName, sameName, rawTable, findTable, owedInStatus, owedOnDetailPage,
+    nextDailyRun, localDay, dailyRunDue,
     invoiceFooterTotals, billFooterTotals, checkInvoiceTotals, checkBillTotals, parseLocks, parseYearEnd,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

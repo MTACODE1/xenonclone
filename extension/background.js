@@ -504,6 +504,61 @@ async function readFreeAgentClient(practiceHost, clientId, name, clientHost, pro
   }
 }
 
+// ---- the daily FreeAgent read ----
+// Once a day (08:00 on this computer, or when Chrome first opens after that) the extension opens Akrio Verify's
+// dashboard in a background tab with ?freeagent-auto=1. The page runs "Read all FreeAgent clients" (clients read in
+// the last 6 hours are skipped) and hands back its result; the tab is closed and the toolbar icon shows the outcome.
+// It needs Chrome open, signed in to Akrio Verify, and logged in to FreeAgent with the practice login; if either is
+// signed out, nothing is read and the icon says so. Only when FreeAgent has been allowed (someone has used it).
+const DAILY_ALARM = 'freeagent-daily';
+const DAILY_HOUR = 8;
+const DAILY_PAGE = 'https://wf.morethanaccountants.co.uk/akrio-verify/?freeagent-auto=1';
+const DAILY_LIMIT_MS = 4 * 3600 * 1000;
+async function scheduleDaily() {
+  try { await chrome.alarms.create(DAILY_ALARM, { when: self.AkrioFreeAgentParser.nextDailyRun(Date.now(), DAILY_HOUR), periodInMinutes: 1440 }); }
+  catch (error) { /* no alarms: the run is simply not scheduled */ }
+}
+async function dailyState() {
+  try { return (await chrome.storage.local.get('freeagentDaily')).freeagentDaily || {}; } catch (error) { return {}; }
+}
+async function setDailyState(state) {
+  try { await chrome.storage.local.set({ freeagentDaily: state }); } catch (error) { /* the next run still happens */ }
+}
+async function runDaily({ catchUp = false } = {}) {
+  if (!(await hasFreeAgentAccess())) return;
+  const state = await dailyState();
+  const now = Date.now();
+  const fa = self.AkrioFreeAgentParser;
+  if (catchUp && !fa.dailyRunDue(now, state.lastDay, DAILY_HOUR)) return;
+  if (state.tabId != null && now - (state.startedAt || 0) < DAILY_LIMIT_MS) {
+    try { await chrome.tabs.get(state.tabId); return; } catch (error) { /* that tab is gone: start again */ }
+  }
+  const tab = await chrome.tabs.create({ url: DAILY_PAGE, active: false });
+  await setDailyState({ lastDay: fa.localDay(now), tabId: tab.id, startedAt: now });
+  try {
+    await waitForLoad(tab.id);
+    const landed = new URL((await chrome.tabs.get(tab.id)).url || 'about:blank');
+    if (/\/login\/?$/.test(landed.pathname) || !landed.href.startsWith(ALLOWED_SENDERS[0])) {
+      await finishDaily(tab.id, fail('verify_signed_out', 'Daily FreeAgent read: Akrio Verify is signed out in this browser. Sign in and run "Read all FreeAgent clients".'));
+    }
+  } catch (error) {
+    await finishDaily(tab.id, fail('timeout', 'Daily FreeAgent read: Akrio Verify did not open.'));
+  }
+  setTimeout(async () => {
+    const latest = await dailyState();
+    if (latest.tabId === tab.id) await finishDaily(tab.id, fail('timeout', 'Daily FreeAgent read did not finish within 4 hours.'));
+  }, DAILY_LIMIT_MS);
+}
+async function finishDaily(tabId, result) {
+  const state = await dailyState();
+  if (state.tabId === tabId) await setDailyState({ ...state, tabId: null, finishedAt: Date.now() });
+  chrome.tabs.remove(tabId).catch(() => {});
+  await recordStatus(result, 'freeagent');
+}
+chrome.runtime.onInstalled.addListener(() => { scheduleDaily(); });
+chrome.runtime.onStartup.addListener(() => { scheduleDaily(); runDaily({ catchUp: true }).catch(() => {}); });
+if (chrome.alarms) chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === DAILY_ALARM) runDaily().catch(() => {}); });
+
 // One read can never hold up the ones after it. Chrome may pause a background tab (for example while the
 // computer is busy or the window is hidden), and then the page script never finishes; without a deadline
 // every later client would wait behind it and the whole run would stall.
@@ -546,4 +601,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const answer = async result => { await recordStatus(result); sendResponse(result); };
   queue = queue.then(() => withDeadline(work())).then(answer, () => answer(fail('extension_error', 'Unexpected error.')));
   return true; // answer asynchronously
+});
+
+// The daily FreeAgent run's result (registered after the reads' handler, which answers every other message).
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (!message || message.type !== 'FREEAGENT_AUTO_DONE') return false;
+  const fromVerify = sender.id === chrome.runtime.id && typeof sender.url === 'string' && ALLOWED_SENDERS.some(prefix => sender.url.startsWith(prefix));
+  if (!fromVerify || !sender.tab) return false;
+  (async () => {
+    const state = await dailyState();
+    if (state.tabId !== sender.tab.id) return; // a run someone started by hand: their page shows it
+    const summary = message.done + ' saved, ' + message.failed + ' not saved' + (message.skipped ? ', ' + message.skipped + ' read earlier today' : '');
+    let result;
+    if (message.stoppedFor === 'not_signed_in') result = fail('not_signed_in', 'Daily FreeAgent read stopped: log in to FreeAgent with the practice login, then run "Read all FreeAgent clients" (' + summary + ').');
+    else if (message.stoppedFor) result = fail(message.stoppedFor, 'Daily FreeAgent read stopped: ' + (message.message || message.stoppedFor) + ' (' + summary + ').');
+    else if (message.failed) result = fail('partly_read', 'Daily FreeAgent read: ' + summary + '. Open the dashboard to read the others again.');
+    else result = { ok: true, message: 'Daily FreeAgent read: ' + summary + '.' };
+    await finishDaily(sender.tab.id, result);
+  })();
+  return false;
 });

@@ -275,15 +275,22 @@
     root.appendChild(button); root.appendChild(add); root.appendChild(log);
     let organisations = [];
     let staleDays = 7;
+    // The extension's daily run opens this page with ?freeagent-auto=1: the run starts by itself and its result is
+    // handed back to the extension, which closes the tab and shows the result on its toolbar icon.
+    const auto = /[?&]freeagent-auto=1(&|$)/.test(window.location.search);
+    const reportAuto = result => {
+      if (auto) window.postMessage({ source: FROM_PAGE, requestId: 'freeagent-auto', type: 'FREEAGENT_AUTO_DONE', ...result }, window.location.origin);
+    };
     getJson(base + '/api/bank-screen/freeagent/organisations').then(data => {
       organisations = data.organisations; staleDays = data.staleAfterDays;
       const stale = organisations.filter(org => isStale(org.lastReadAt, staleDays)).length;
       status.textContent = organisations.length + ' FreeAgent client(s); ' + stale + ' not read in the last ' + staleDays + ' days.';
-    }).catch(error => { status.textContent = error.message; });
+      if (auto) button.click();
+    }).catch(error => { status.textContent = error.message; reportAuto({ done: 0, failed: 0, skipped: 0, stoppedFor: error.code || 'verify_error', message: error.message }); });
     button.addEventListener('click', async () => {
       button.disabled = true;
       log.textContent = '';
-      let done = 0, failed = 0;
+      let done = 0, failed = 0, stoppedFor = null, stopMessage = null;
       // A client read in the last 6 hours is skipped, so running it again after a stop (FreeAgent logged out, say)
       // carries on with the clients still to do instead of starting again at A. Its own page still reads it any time.
       const RECENT_MS = 6 * 3600 * 1000;
@@ -301,11 +308,14 @@
         } catch (error) {
           line.textContent = org.name + ': not saved (' + error.message + ')'; line.style.color = '#B42318'; failed++;
           // Logged out or no extension: the rest would fail the same way, so stop.
-          if (['not_signed_in', 'no_extension', 'old_extension', 'freeagent_access_needed', 'verify_signed_out'].includes(error.code)) break;
+          if (['not_signed_in', 'no_extension', 'old_extension', 'freeagent_access_needed', 'verify_signed_out'].includes(error.code)) {
+            stoppedFor = error.code; stopMessage = error.message; break;
+          }
         }
       }
       log.appendChild(el('div', 'Finished: ' + done + ' saved, ' + failed + ' not saved.', 'font-weight:600;margin-top:4px;'));
       button.disabled = false;
+      reportAuto({ done, failed, skipped, stoppedFor, message: stopMessage });
     });
   }
 

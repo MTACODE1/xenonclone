@@ -412,3 +412,14 @@ test('route: the client list is read without loading every Verify client, and a 
   const refused = harness({ role: 'staff', access: false });
   assert.deepEqual((await call(refused.app, 'GET', '/fa/organisations')).body.organisations, []);
 });
+
+test('the daily FreeAgent read: next run at 08:00 local, once a day, caught up when Chrome opens late', () => {
+  const at = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min).getTime();
+  assert.equal(parser.nextDailyRun(at(2026, 12, 7, 6, 30), 8), at(2026, 12, 7, 8), 'before 08:00: today');
+  assert.equal(parser.nextDailyRun(at(2026, 12, 7, 8, 0), 8), at(2026, 12, 8, 8), 'at or after 08:00: tomorrow');
+  assert.equal(parser.nextDailyRun(at(2026, 12, 31, 23, 0), 8), at(2027, 1, 1, 8), 'over the year end');
+  assert.equal(parser.localDay(at(2026, 12, 7, 23, 59)), '2026-12-07');
+  assert.equal(parser.dailyRunDue(at(2026, 12, 7, 9), '2026-12-06'), true, 'Chrome opened after 08:00, not run today: run now');
+  assert.equal(parser.dailyRunDue(at(2026, 12, 7, 9), '2026-12-07'), false, 'already run today');
+  assert.equal(parser.dailyRunDue(at(2026, 12, 7, 7), '2026-12-06'), false, 'before 08:00: wait for the alarm');
+});

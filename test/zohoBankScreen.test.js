@@ -423,8 +423,9 @@ test('a Zoho read without the Zoho permission opens the allow page and reads not
 
 test('the manifest keeps exactly the Xero sites as required and asks for the Zoho and FreeAgent sites only as optional', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '1.6.6');
-  assert.deepEqual(manifest.permissions, ['scripting', 'storage']);
+  assert.equal(manifest.version, '1.7.0');
+  // alarms (1.7.0, the daily FreeAgent read) shows no install warning, so Chrome does not disable the extension on update.
+  assert.deepEqual(manifest.permissions, ['scripting', 'storage', 'alarms']);
   // Required sites unchanged from 1.4.3: a new required site makes Chrome disable the extension on update until
   // each user approves it, which would stop the Xero reads.
   assert.deepEqual(manifest.host_permissions, ['https://go.xero.com/*', 'https://login.xero.com/*']);

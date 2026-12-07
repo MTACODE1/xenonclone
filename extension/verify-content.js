@@ -20,6 +20,16 @@
     if (event.source !== window || event.origin !== window.location.origin) return;
     const data = event.data;
     if (!data || data.source !== FROM_PAGE || typeof data.requestId !== 'string') return;
+    // The daily FreeAgent run's result (public/freeagentScreen.js), for the extension to close its tab and show it.
+    if (data.type === 'FREEAGENT_AUTO_DONE') {
+      const pick = value => (Number.isInteger(value) && value >= 0 && value < 100000 ? value : 0);
+      chrome.runtime.sendMessage({
+        type: 'FREEAGENT_AUTO_DONE', done: pick(data.done), failed: pick(data.failed), skipped: pick(data.skipped),
+        stoppedFor: typeof data.stoppedFor === 'string' ? data.stoppedFor.slice(0, 40) : null,
+        message: typeof data.message === 'string' ? data.message.slice(0, 300) : null,
+      }).catch(() => {});
+      return;
+    }
     if (data.type === 'PING') {
       reply({ type: 'PONG', requestId: data.requestId, version: chrome.runtime.getManifest().version });
     } else if (['READ_BANK_PAGE', 'READ_BANK_LINES', 'READ_ZOHO_BANKING', 'READ_FREEAGENT_CLIENTS', 'READ_FREEAGENT'].includes(data.type)) {

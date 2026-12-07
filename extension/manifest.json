@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Akrio Verify - Xero, Zoho Books and FreeAgent reader",
-  "version": "1.6.6",
+  "version": "1.7.0",
   "description": "Reads Xero and Zoho Books bank figures, and FreeAgent lists via the practice login, when asked from Akrio Verify. Read-only.",
   "icons": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "action": { "default_title": "Akrio Verify" },
-  "permissions": ["scripting", "storage"],
+  "permissions": ["scripting", "storage", "alarms"],
   "host_permissions": ["https://go.xero.com/*", "https://login.xero.com/*"],
   "optional_host_permissions": [
     "https://books.zoho.com/*",
