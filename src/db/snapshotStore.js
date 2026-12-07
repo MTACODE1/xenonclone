@@ -198,6 +198,32 @@ async function remoteHashes() {
   return out;
 }
 
+// The column that is the table's rowid (an INTEGER PRIMARY KEY), or null.
+function rowidColumn(db, table) {
+  const pk = db.prepare(`PRAGMA table_info("${table}")`).all().filter(c => c.pk > 0);
+  return pk.length === 1 && String(pk[0].type).toUpperCase() === 'INTEGER' ? pk[0].name : null;
+}
+
+const DELETE_BATCH_ROWS = 5000;
+
+// Deletes the rows with lo < rowid < hi, a batch at a time, letting other work run between batches.
+async function deleteRowidRange(db, table, lo, hi) {
+  if (!(hi > lo + 1)) return 0;
+  const lastOfBatch = db.prepare(
+    `SELECT MAX(rowid) AS top FROM (SELECT rowid FROM "${table}" WHERE rowid > ? AND rowid < ? ORDER BY rowid LIMIT ${DELETE_BATCH_ROWS})`
+  );
+  const del = db.prepare(`DELETE FROM "${table}" WHERE rowid > ? AND rowid <= ?`);
+  let removed = 0;
+  for (;;) {
+    const top = lastOfBatch.get(lo, hi).top;
+    if (top == null) break;
+    removed += del.run(lo, top).changes;
+    lo = top;
+    await tick();
+  }
+  return removed;
+}
+
 async function loadTable(table, hash) {
   const db = getDb();
   if (!tableExists(db, table)) return 0;
@@ -208,32 +234,68 @@ async function loadTable(table, hash) {
   const [chunkRows] = await getPool().query(
     'SELECT chunk_no FROM akrio_sqlite_snapshot WHERE table_name = ? ORDER BY chunk_no', [table]
   );
-  db.prepare(`DELETE FROM "${table}"`).run();
+  // A table that already has rows (a container following the leader's newer copy) is brought into line with the saved
+  // copy chunk by chunk: rows that are the same are left alone, changed or new ones are written and ones the copy no
+  // longer has are deleted, a range at a time. It used to be emptied with one DELETE first; for issue_findings
+  // (~13M rows) that held the server for 134-141 s on every start where the old container saved the check results
+  // while the new one was restoring (6-7 Dec 2026: the load balancer gave up and replaced the container at 14:27), and
+  // the page showed missing findings until the reload finished. Rows are saved in rowid order, so the chunks come in
+  // that order too. Rows added locally after the pull started (a sync running here meanwhile) are kept, as before.
+  const idCol = rowidColumn(db, table);
+  const startTop = idCol ? db.prepare(`SELECT MAX(rowid) AS top FROM "${table}"`).get().top : null;
+  const merge = startTop != null;
+  if (!merge) db.prepare(`DELETE FROM "${table}"`).run();
+  const localInRange = merge ? db.prepare(`SELECT * FROM "${table}" WHERE rowid >= ? AND rowid <= ?`) : null;
+  const columnList = [...columns];
+  const deleteOne = merge ? db.prepare(`DELETE FROM "${table}" WHERE rowid = ?`) : null;
   let total = 0;
   let insert = null;
   let insertCols = null;
+  let doneUpTo = 0; // with merge: every local row at or below this rowid matches the saved copy
   for (const { chunk_no: chunkNo } of chunkRows) {
     const [[chunk]] = await getPool().query(
       'SELECT payload FROM akrio_sqlite_snapshot WHERE table_name = ? AND chunk_no = ?', [table, chunkNo]
     );
     const rows = JSON.parse((await gunzip(chunk.payload)).toString());
-    db.transaction(() => {
-      for (const row of rows) {
-        const cols = Object.keys(row).filter(c => columns.has(c));
-        const key = cols.join(',');
-        if (key !== insertCols) {
-          insert = db.prepare(`INSERT OR REPLACE INTO "${table}" (${cols.map(c => `"${c}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
-          insertCols = key;
-        }
-        insert.run(...cols.map(c => row[c]));
+    const write = row => {
+      const cols = Object.keys(row).filter(c => columns.has(c));
+      const key = cols.join(',');
+      if (key !== insertCols) {
+        insert = db.prepare(`INSERT OR REPLACE INTO "${table}" (${cols.map(c => `"${c}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+        insertCols = key;
       }
-    })();
+      insert.run(...cols.map(c => row[c]));
+    };
+    const ids = merge ? rows.map(r => r[idCol]).filter(id => Number.isInteger(id)) : [];
+    if (merge && ids.length) {
+      let first = ids[0];
+      let last = ids[0];
+      for (const id of ids) { if (id < first) first = id; if (id > last) last = id; }
+      // Local rows between the previous chunk and this one that the copy does not have.
+      if (first > doneUpTo + 1) await deleteRowidRange(db, table, doneUpTo, Math.min(first, startTop + 1));
+      db.transaction(() => {
+        const local = new Map(localInRange.all(first, last).map(r => [r[idCol], r]));
+        const saved = new Set(ids);
+        for (const id of local.keys()) if (!saved.has(id) && id <= startTop) deleteOne.run(id);
+        for (const row of rows) {
+          const mine = local.get(row[idCol]);
+          // Same row: every column equal, and none missing from the copy (a missing one would be reset to its default).
+          if (mine && columnList.every(c => c in row && mine[c] === row[c])) continue;
+          write(row);
+        }
+      })();
+      doneUpTo = Math.max(doneUpTo, last);
+    } else {
+      db.transaction(() => { for (const row of rows) write(row); })();
+    }
     total += rows.length;
     // Raised chunk by chunk, not only after the whole (minutes-long) load, so a sync inserting an issue in between
     // is not given an id a chunk just loaded uses.
     if (table === 'issue_findings') raiseIssueIdCounter(db);
     await tick();
   }
+  // Local rows after the copy's last one, up to where the table ended when the pull started.
+  if (merge) await deleteRowidRange(db, table, doneUpTo, startTop + 1);
   knownHash.set(table, hash);
   remoteRows.set(table, total);
   if (total) seenNonEmpty.add(table);

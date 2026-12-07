@@ -278,3 +278,70 @@ test('issues and issue_findings are saved together: a failed findings save leave
   assert.equal(savedRows('issues'), 2);
   assert.equal(savedRows('issue_findings'), 2);
 });
+
+// 6-7 Dec 2026: when the old container saved the check results while the new one was restoring, the new one's first
+// cycle pulled the newer copy and emptied issue_findings (~13M rows) with one DELETE, holding the server 134-141 s; at
+// 14:27 on 7 Dec the load balancer replaced it. A pull into a table that has rows now changes only what differs.
+test('pulling a newer copy into a table with rows changes only what differs, a chunk at a time', async () => {
+  lease = null;
+  store._resetForTests();
+  const db = getDb();
+  db.prepare('DELETE FROM issue_findings').run();
+  const big = 'x'.repeat(40000); // 200 rows of 40 KB: several 3 MB chunks
+  const add = db.prepare("INSERT INTO issue_findings (id, issue_id, org_id, check_type, finding_key, detail_json, run_id, is_active) VALUES (?, ?, 7004, 'undocumented_bills', ?, ?, 14, 1)");
+  const fill = () => db.transaction(() => { for (let id = 1; id <= 200; id++) add.run(id, 900 + (id % 7), 'k' + id, big + id); })();
+  const rowsNow = () => db.prepare('SELECT * FROM issue_findings ORDER BY id').all();
+
+  // The leader's newer copy: rows 10-20 and 190-200 gone, row 50 changed, row 210 new.
+  fill();
+  db.prepare('DELETE FROM issue_findings WHERE id BETWEEN 10 AND 20 OR id >= 190').run();
+  db.prepare("UPDATE issue_findings SET detail_json = 'changed' WHERE id = 50").run();
+  add.run(210, 905, 'k210', 'new');
+  await store.saveTable('issue_findings');
+  const chunks = snap.filter(r => r.table_name === 'issue_findings').length;
+  assert.ok(chunks > 2, `expected several chunks, got ${chunks}`);
+  const wanted = rowsNow();
+
+  // This container still has the older copy, and a sync here adds a row while the pull is running.
+  db.prepare('DELETE FROM issue_findings').run();
+  fill();
+  const changesBefore = db.prepare('SELECT total_changes() AS n').pluck().get();
+  let turns = 0;
+  let addedMidway = false;
+  const realQuery = exec;
+  swapExec(async (sql, params) => {
+    if (/^SELECT payload/i.test(sql) && !addedMidway) {
+      addedMidway = true;
+      add.run(201, 906, 'k201-local', 'added by a sync during the pull');
+    }
+    return realQuery(sql, params);
+  });
+  const counter = setInterval(() => { turns += 1; }, 0);
+  try {
+    await store.loadTable('issue_findings', 'newer');
+  } finally {
+    clearInterval(counter);
+    swapExec(realQuery);
+  }
+
+  const after = rowsNow();
+  const local = after.find(r => r.id === 201);
+  assert.ok(local, 'a row added here during the pull is kept');
+  assert.deepEqual(after.filter(r => r.id !== 201), wanted);
+  // Old way: 200 deleted + 179 written. Now: 22 deleted, 1 changed, 1 new (+1 added by the sync).
+  const changes = db.prepare('SELECT total_changes() AS n').pluck().get() - changesBefore;
+  assert.ok(changes <= 30, `only the differing rows are written (${changes} changes)`);
+  assert.ok(turns >= chunks - 1, `other work ran between chunks (${turns} turns for ${chunks} chunks)`);
+});
+
+test('a pulled empty copy empties a table with rows, in batches', async () => {
+  lease = null;
+  store._resetForTests();
+  const db = getDb();
+  db.prepare('DELETE FROM issue_findings').run();
+  await store.saveTable('issue_findings'); // an empty copy
+  const add = db.prepare("INSERT INTO issue_findings (id, issue_id, org_id, check_type, finding_key, detail_json) VALUES (?, 1, 7005, 'c', ?, '{}')");
+  db.transaction(() => { for (let id = 1; id <= 12001; id++) add.run(id, 'k' + id); })();
+  await store.loadTable('issue_findings', 'empty');
+  assert.equal(count('issue_findings'), 0);
+});
