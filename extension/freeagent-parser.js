@@ -140,6 +140,12 @@
     const match = squash(text).match(/^(?:open|overdue|sent)\b\s*[–-]\s*(-)?\s*[^\d\s-]{0,4}\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{2})\s+due\b/i);
     return match ? Number((match[1] ? '-' : '') + match[2].replace(/,/g, '') + match[3]) : null;
   }
+  // A document's own page ends its payments with what is still owed: "GBP due: £171.98" (a hire-purchase bill paid
+  // in instalments shows just "Open" in the list). Returns the amount, or null when the page shows none.
+  function owedOnDetailPage(text) {
+    const match = squash(text).match(/\b[A-Z]{3} due:\s*(-)?\s*[^\d\s-]{0,4}\s*(-)?\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{2})/);
+    return match ? Number((match[1] || match[2] ? '-' : '') + match[3].replace(/,/g, '') + match[4]) : null;
+  }
   const writtenOffRest = text => /^part[\s-]*paid\b.*written[\s-]*off\b/i.test(squash(text));
   const dueFor = (status, total) => (status === 'AUTHORISED' || status === 'DRAFT' ? total : 0);
 
@@ -191,6 +197,8 @@
           dueDate: dueDate || date, total: money.amount, subTotal: null, totalTax: null,
           amountDue: writtenOffRest(statusText) ? 0 : owedInStatus(statusText) ?? dueFor(status, money.amount),
           amountPaid: status === 'PAID' ? money.amount : null,
+          // Owed in full only because the list showed no figure: the one kind of row a detail page may correct.
+          _owedAssumed: status === 'AUTHORISED' && owedInStatus(statusText) == null && !writtenOffRest(statusText),
           currencyCode: money.currency, currencyRate: rateFor(money), lineItems: [],
         });
       }
@@ -236,6 +244,7 @@
         subTotal: totalTax != null && !money.currency ? round2(money.amount - totalTax) : null,
         totalTax: money.currency ? null : (totalTax != null ? totalTax : null),
         amountDue: owedInStatus(statusText) ?? dueFor(status, money.amount), currencyCode: money.currency, currencyRate: rateFor(money),
+        _owedAssumed: status === 'AUTHORISED' && owedInStatus(statusText) == null,
         hasAttachments: Boolean(row.attach), lineItems: [],
       });
     }
@@ -456,7 +465,7 @@
   const api = {
     isFreeAgentHost, isSignInHost, isClientAccessId, clientAccessUrl, practiceClientsUrl,
     parseDate, parseMoney, isDateFormat, dateFormatFrom, DATE_FORMATS, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
-    viewingName, sameName, rawTable, findTable, owedInStatus,
+    viewingName, sameName, rawTable, findTable, owedInStatus, owedOnDetailPage,
     invoiceFooterTotals, billFooterTotals, checkInvoiceTotals, checkBillTotals, parseLocks, parseYearEnd,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

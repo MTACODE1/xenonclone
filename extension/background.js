@@ -378,7 +378,10 @@ async function waitForFreeAgentLanding(tabId, practiceHost) {
     let url;
     try { url = new URL(tab.url || tab.pendingUrl || ''); } catch (error) { continue; }
     last = url;
-    const switching = url.host === practiceHost && /^\/practice_dashboard\/client_access\//.test(url.pathname);
+    // FreeAgent sometimes shows the practice dashboard for a moment before moving to the client (seen 7 Dec 2026): a
+    // practice page other than its sign-in counts as still switching for the first 30 seconds.
+    const switching = url.host === practiceHost && (/^\/practice_dashboard\/client_access\//.test(url.pathname)
+      || (!/^\/login\/?$/.test(url.pathname) && Date.now() - started < 30000));
     if (tab.status === 'complete' && !switching) return url;
   }
   return last;

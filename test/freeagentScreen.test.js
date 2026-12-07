@@ -254,6 +254,17 @@ test('a single-currency company\'s footers have no currency code; credit notes a
   assert.deepEqual([note.status, note.remainingCredit], ['PAID', 0]);
 });
 
+test('a hire-purchase bill shown only as "Open": its page\'s "GBP due" is what is owed', () => {
+  assert.equal(parser.owedOnDetailPage('GBP total: £1,146.65 Payment: 15 Feb 25 £114.67 Payment: 16 Oct 26 £43.00 GBP due: £171.98 Comments'), 171.98);
+  assert.equal(parser.owedOnDetailPage('USD due: $1,200.00'), 1200);
+  assert.equal(parser.owedOnDetailPage('Total value:£258.00 Created:19-09-2026 Due:19-09-2026'), null, 'a due DATE is not an amount');
+  const { bills } = parser.parseBillTable(BILLS);
+  assert.deepEqual(bills.map(b => b._owedAssumed), [true, true, true], 'rows with no amount in the status are the ones a page may correct');
+  const partly = JSON.parse(JSON.stringify(BILLS));
+  partly.rows[1].cells[6].text = 'Overdue - £50.00 due almost 3 years ago';
+  assert.equal(parser.parseBillTable(partly).bills[1]._owedAssumed, false);
+});
+
 // ---- what Verify accepts ----
 function goodReading() {
   const sales = parser.parseInvoiceTable(INVOICES);

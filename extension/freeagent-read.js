@@ -126,8 +126,26 @@
     const bank = bankTable ? parser.parseBankTable(bankTable, { dateFormat }) : { accounts: [], problems: [] };
     result.problems.push(...sales.problems, ...purchases.problems, ...people.problems, ...bank.problems, ...locks.problems, ...periods.problems);
     // Only when every row was understood: otherwise the totals differ for that reason, already reported.
-    if (!sales.problems.length) result.problems.push(...parser.checkInvoiceTotals(sales.invoices, sales.creditNotes, invoiceFooter));
-    if (!purchases.problems.length) result.problems.push(...parser.checkBillTotals(purchases.bills, (billTable && billTable.footer) || []));
+    // When the documents do not add up to FreeAgent's own totals, the open ones whose list row showed no amount (a
+    // hire-purchase bill paid in instalments shows just "Open") are opened one by one and their "GBP due: £..." read,
+    // then the totals are checked again. Still different: refused.
+    const billFooter = (billTable && billTable.footer) || [];
+    const correct = async (docs, path) => {
+      for (const doc of docs.filter(item => item._owedAssumed)) {
+        const id = String(doc.invoiceID).replace(/^bill-/, '');
+        const owed = parser.owedOnDetailPage(((await page(path + id)).querySelector('main') || {}).textContent || '');
+        if (owed != null && Math.abs(owed) <= Math.abs(doc.total) + 0.005) doc.amountDue = owed;
+      }
+    };
+    if (!sales.problems.length) {
+      if (parser.checkInvoiceTotals(sales.invoices, sales.creditNotes, invoiceFooter).length) await correct(sales.invoices, '/invoices/');
+      result.problems.push(...parser.checkInvoiceTotals(sales.invoices, sales.creditNotes, invoiceFooter));
+    }
+    if (!purchases.problems.length) {
+      if (parser.checkBillTotals(purchases.bills, billFooter).length) await correct(purchases.bills, '/bills/');
+      result.problems.push(...parser.checkBillTotals(purchases.bills, billFooter));
+    }
+    for (const doc of [...sales.invoices, ...purchases.bills]) delete doc._owedAssumed;
     if (invoiceTable && invoiceTable.truncated) result.truncated.push('invoices');
     if (billTable && billTable.truncated) result.truncated.push('bills');
     Object.assign(result, {
