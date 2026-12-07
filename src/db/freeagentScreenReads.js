@@ -58,7 +58,9 @@ async function getScreenClients({ pool = getPool() } = {}) {
   await ensureTables(pool);
   const [rows] = await pool.query(`
     SELECT c.org_id, c.client_id, c.practice_host, c.client_host,
-           (SELECT MAX(r.read_at) FROM akrio_freeagent_screen_reads r WHERE r.org_id = c.org_id) AS last_read_at
+           (SELECT MAX(r.read_at) FROM akrio_freeagent_screen_reads r WHERE r.org_id = c.org_id) AS last_read_at,
+           -- A read from before 7 Dec 2026's lock date and year end change has no year end: it is read again.
+           (SELECT r.year_end_month IS NOT NULL FROM akrio_freeagent_screen_reads r WHERE r.org_id = c.org_id ORDER BY r.id DESC LIMIT 1) AS last_read_complete
     FROM akrio_freeagent_screen_clients c`);
   return new Map(rows.map(row => [row.org_id, row]));
 }

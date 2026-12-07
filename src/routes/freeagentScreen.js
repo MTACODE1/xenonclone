@@ -80,6 +80,7 @@ function createFreeAgentScreenRouter(deps) {
         organisations.push({
           tenantId: org.freeagent_company_id, name: org.name, clientId, practiceHost: row.practice_host, clientHost: row.client_host,
           lastReadAt: row.last_read_at ? new Date(row.last_read_at).toISOString() : null,
+          lastReadComplete: Boolean(Number(row.last_read_complete)),
         });
       }
       res.json({ organisations, staleAfterDays: STALE_AFTER_DAYS });

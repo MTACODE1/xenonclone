@@ -225,6 +225,35 @@ test('lock date (latest "Locked to") and year end (latest accounting period)', (
   assert.equal(parser.parseYearEnd(null).problems.length, 1);
 });
 
+test('part payments: the amount still owed is taken from the status, and adds up to FreeAgent\'s "Outstanding"', () => {
+  // Seen 7 Dec 2026 (made-up names): three open invoices, one part paid, footer "Total £19,989.68 Outstanding £15,489.68".
+  const table = JSON.parse(JSON.stringify(INVOICES));
+  table.rows = [table.rows[0], table.rows[1], table.rows[2]];
+  table.rows[0].cells[5].text = '8,784.68'; table.rows[0].cells[6].text = 'Open – due in 9 days';
+  table.rows[1].cells[5].text = '5,805.00'; table.rows[1].cells[6].text = 'Open – due today';
+  table.rows[2].cells[5].text = '5,400.00'; table.rows[2].cells[6].text = 'Overdue – £900.00 due 23 days ago';
+  const { invoices, creditNotes, problems } = parser.parseInvoiceTable(table);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(invoices.map(i => [i.total, i.amountDue]), [[8784.68, 8784.68], [5805, 5805], [5400, 900]]);
+  assert.deepEqual(parser.checkInvoiceTotals(invoices, creditNotes, ['GBP Total £19,989.68 Outstanding £15,489.68', '(Totals exclude invoices in draft)']), []);
+  table.rows[2].cells[6].text = 'Overdue – £9,000.00 due 23 days ago';
+  assert.deepEqual(parser.parseInvoiceTable(table).problems, ['invoice 103: owes more than its total']);
+  const bills = JSON.parse(JSON.stringify(BILLS));
+  bills.rows[1].cells[6].text = 'Overdue - £50.00 due almost 3 years ago';
+  assert.equal(parser.parseBillTable(bills).bills[1].amountDue, 50);
+});
+
+test('a single-currency company\'s footers have no currency code; credit notes applied against an invoice owe nothing', () => {
+  assert.deepEqual([...parser.billFooterTotals(['Total Unpaid £1,967.00'])], [['GBP', 1967]]);
+  assert.deepEqual([...parser.invoiceFooterTotals(['Total £3,285.00 Outstanding £3,285.00'])], [['GBP', 3285]]);
+  assert.deepEqual([...parser.billFooterTotals(['GBP Total Unpaid £10.00', 'EUR Total Unpaid €1.00', 'Total Unpaid £10.84'])], [['GBP', 10], ['EUR', 1]],
+    'with several currencies the plain line is the grand total in pounds, not used');
+  const table = JSON.parse(JSON.stringify(INVOICES));
+  table.rows[3].cells[6].text = 'Applied against invoice on – 14-12-2023';
+  const note = parser.parseInvoiceTable(table).creditNotes[0];
+  assert.deepEqual([note.status, note.remainingCredit], ['PAID', 0]);
+});
+
 // ---- what Verify accepts ----
 function goodReading() {
   const sales = parser.parseInvoiceTable(INVOICES);

@@ -118,6 +118,8 @@
   ];
   const CREDIT_NOTE_STATUSES = [
     [/^draft\b/i, 'DRAFT'], [/^scheduled\b/i, 'DRAFT'],
+    // "Applied against invoice on – 14-12-2023": used up against an invoice, nothing left to refund.
+    [/^applied against invoice\b/i, 'PAID'],
     [/^written[\s-]*off\b/i, 'VOIDED'], [/^refunded\b/i, 'PAID'], [/^paid\b/i, 'PAID'],
     [/^overdue\b/i, 'AUTHORISED'], [/^open\b/i, 'AUTHORISED'], [/^sent\b/i, 'AUTHORISED'], [/^zero value\b/i, 'AUTHORISED'],
   ];
@@ -132,6 +134,12 @@
   }
   // Still owed: the whole total while open (the list shows no part payments; see README note in freeagent-read.js),
   // nothing once paid, written off or refunded. A draft is not owed yet but is kept as Xero keeps it.
+  // A part-paid document says what is still owed in its status: "Overdue – £900.00 due 23 days ago" on a £5,400.00
+  // invoice. The figure is in the document's own currency. No figure there: the whole total is owed.
+  function owedInStatus(text) {
+    const match = squash(text).match(/^(?:open|overdue|sent)\b\s*[–-]\s*(-)?\s*[^\d\s-]{0,4}\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{2})\s+due\b/i);
+    return match ? Number((match[1] ? '-' : '') + match[2].replace(/,/g, '') + match[3]) : null;
+  }
   const writtenOffRest = text => /^part[\s-]*paid\b.*written[\s-]*off\b/i.test(squash(text));
   const dueFor = (status, total) => (status === 'AUTHORISED' || status === 'DRAFT' ? total : 0);
 
@@ -166,7 +174,9 @@
       if (dueText && !dueDate) problems.push(where + ': due date');
       if (!money) problems.push(where + ': amount_format');
       if (!status) problems.push(where + ': status "' + statusText.slice(0, 40) + '"');
-      if (!date || !money || !status || (dueText && !dueDate)) continue;
+      const owed = owedInStatus(statusText);
+      if (owed != null && money && Math.abs(owed) > Math.abs(money.amount) + 0.005) problems.push(where + ': owes more than its total');
+      if (!date || !money || !status || (dueText && !dueDate) || (owed != null && Math.abs(owed) > Math.abs(money.amount) + 0.005)) continue;
       const party = contact ? { contactID: contact.id, name: contact.text || null } : { contactID: null, name: null };
       if (isCredit) {
         const total = Math.abs(money.amount);
@@ -179,7 +189,8 @@
         invoices.push({
           invoiceID: doc.id, invoiceNumber: reference, reference, type: 'ACCREC', status, contact: party, date,
           dueDate: dueDate || date, total: money.amount, subTotal: null, totalTax: null,
-          amountDue: writtenOffRest(statusText) ? 0 : dueFor(status, money.amount), amountPaid: status === 'PAID' ? money.amount : null,
+          amountDue: writtenOffRest(statusText) ? 0 : owedInStatus(statusText) ?? dueFor(status, money.amount),
+          amountPaid: status === 'PAID' ? money.amount : null,
           currencyCode: money.currency, currencyRate: rateFor(money), lineItems: [],
         });
       }
@@ -224,7 +235,7 @@
         date, dueDate: dueDate || date, total: money.amount,
         subTotal: totalTax != null && !money.currency ? round2(money.amount - totalTax) : null,
         totalTax: money.currency ? null : (totalTax != null ? totalTax : null),
-        amountDue: dueFor(status, money.amount), currencyCode: money.currency, currencyRate: rateFor(money),
+        amountDue: owedInStatus(statusText) ?? dueFor(status, money.amount), currencyCode: money.currency, currencyRate: rateFor(money),
         hasAttachments: Boolean(row.attach), lineItems: [],
       });
     }
@@ -317,6 +328,7 @@
   // currency: "GBP Total £35,862.67 Outstanding £35,862.67" under the open invoices (credit notes included, drafts not)
   // and "GBP Total Unpaid £1,154,354.60" under the bills (the whole list's total, on every page). When the documents
   // read do not add up to those, something owed is not what the list says (a part payment): the read is refused.
+  const BASE = 'GBP';
   const EQUIVALENT = /Currently equivalent to\s*£\s*[\d,.]+\s*at\s*1\s*[A-Z]{3}\s*=\s*[\d.]+\s*[A-Z]{3}/gi;
   function footerAmount(text) {
     const value = squash(text).replace(EQUIVALENT, ' ');
@@ -325,30 +337,38 @@
     return Number((match[1] || match[2] || /\(/.test(value) ? '-' : '') + match[3].replace(/,/g, '') + match[4]);
   }
   // Lines of the open-invoice footer -> Map(currency -> outstanding). "Grand Total" (all currencies in pounds) is skipped.
+  // A company with only one currency shows the lines without a code ("Total £3,285.00 Outstanding £3,285.00",
+  // "Total Unpaid £1,967.00"): that is the company's own currency, used only when no line names a currency.
   function invoiceFooterTotals(lines) {
     const totals = new Map();
+    let plain = null;
     for (const raw of lines || []) {
       const line = squash(raw).replace(EQUIVALENT, ' ');
-      const match = line.match(/^([A-Z]{3}) Total\b(.*?)\bOutstanding\b(.*)$/);
-      if (!match || /grand/i.test(line)) continue;
+      if (/grand/i.test(line)) continue;
+      const match = line.match(/^(?:([A-Z]{3}) )?Total\b(.*?)\bOutstanding\b(.*)$/);
+      if (!match) continue;
       const amount = footerAmount(match[3]);
-      if (amount != null) totals.set(match[1], amount);
+      if (amount == null) continue;
+      if (match[1]) totals.set(match[1], amount); else plain = amount;
     }
+    if (!totals.size && plain != null) totals.set(BASE, plain);
     return totals;
   }
   // Lines of the bill footer -> Map(currency -> unpaid). The last line ("Total Unpaid £..." in pounds) has no code.
   function billFooterTotals(lines) {
     const totals = new Map();
+    let plain = null;
     for (const raw of lines || []) {
       const line = squash(raw).replace(EQUIVALENT, ' ');
-      const match = line.match(/^([A-Z]{3}) Total Unpaid\b(.*)$/);
+      const match = line.match(/^(?:([A-Z]{3}) )?Total Unpaid\b(.*)$/);
       if (!match) continue;
       const amount = footerAmount(match[2]);
-      if (amount != null) totals.set(match[1], amount);
+      if (amount == null) continue;
+      if (match[1]) totals.set(match[1], amount); else plain = amount;
     }
+    if (!totals.size && plain != null) totals.set(BASE, plain);
     return totals;
   }
-  const BASE = 'GBP';
   function compareTotals(kind, read, shown) {
     const problems = [];
     for (const code of new Set([...read.keys(), ...shown.keys()])) {
@@ -436,7 +456,7 @@
   const api = {
     isFreeAgentHost, isSignInHost, isClientAccessId, clientAccessUrl, practiceClientsUrl,
     parseDate, parseMoney, isDateFormat, dateFormatFrom, DATE_FORMATS, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
-    viewingName, sameName, rawTable, findTable,
+    viewingName, sameName, rawTable, findTable, owedInStatus,
     invoiceFooterTotals, billFooterTotals, checkInvoiceTotals, checkBillTotals, parseLocks, parseYearEnd,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

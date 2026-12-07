@@ -287,7 +287,8 @@
       // A client read in the last 6 hours is skipped, so running it again after a stop (FreeAgent logged out, say)
       // carries on with the clients still to do instead of starting again at A. Its own page still reads it any time.
       const RECENT_MS = 6 * 3600 * 1000;
-      const recent = org => org.lastReadAt && Date.now() - new Date(org.lastReadAt).getTime() < RECENT_MS;
+      // A read without the lock date and year end (made before they were read) does not count: it is read again.
+      const recent = org => org.lastReadAt && org.lastReadComplete && Date.now() - new Date(org.lastReadAt).getTime() < RECENT_MS;
       const skipped = organisations.filter(recent).length;
       if (skipped) log.appendChild(el('div', skipped + ' client(s) read in the last 6 hours were skipped.', 'color:#5A6A85;'));
       for (const org of organisations.filter(org => !recent(org))) {
@@ -296,7 +297,7 @@
         try {
           await readOne(base, csrf, org, stage => { line.textContent = org.name + ': ' + (STAGES[stage] || 'reading…'); });
           line.textContent = org.name + ': saved'; done++;
-          org.lastReadAt = new Date().toISOString();
+          org.lastReadAt = new Date().toISOString(); org.lastReadComplete = true;
         } catch (error) {
           line.textContent = org.name + ': not saved (' + error.message + ')'; line.style.color = '#B42318'; failed++;
           // Logged out or no extension: the rest would fail the same way, so stop.
