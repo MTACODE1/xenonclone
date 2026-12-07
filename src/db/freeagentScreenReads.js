@@ -34,6 +34,12 @@ function ensureTables(pool = getPool()) {
         read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         KEY idx_freeagent_screen_reads_org (org_id, id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+      // Added 7 Dec 2026 (lock date and year end); the table may already exist without them.
+      for (const [column, type] of [['lock_date', 'DATE NULL'], ['year_end_day', 'TINYINT NULL'], ['year_end_month', 'TINYINT NULL']]) {
+        const [present] = await pool.query(
+          `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'akrio_freeagent_screen_reads' AND COLUMN_NAME = ?`, [column]);
+        if (!present.length) await pool.query(`ALTER TABLE akrio_freeagent_screen_reads ADD COLUMN ${column} ${type}`);
+      }
     })().catch(error => { tableReady = null; throw error; });
   }
   return tableReady;
@@ -71,16 +77,18 @@ async function saveScreenRead(orgId, reading, staff = {}, { pool = getPool() } =
   await ensureTables(pool);
   const [result] = await pool.query(
     `INSERT INTO akrio_freeagent_screen_reads (org_id, client_host, invoice_count, bill_count, credit_note_count, contact_count,
-       bank_json, read_by_staff_id, read_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       bank_json, read_by_staff_id, read_by_name, lock_date, year_end_day, year_end_month) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [orgId, reading.clientHost, reading.invoices.length, reading.bills.length, reading.creditNotes.length, reading.contacts.length,
-      JSON.stringify(reading.bankAccounts), staff.id ?? null, staff.name ?? null]
+      JSON.stringify(reading.bankAccounts), staff.id ?? null, staff.name ?? null,
+      reading.lockDate || null, reading.yearEnd ? reading.yearEnd.day : null, reading.yearEnd ? reading.yearEnd.month : null]
   );
   return result.insertId;
 }
 
 async function getLatestScreenRead(orgId, { pool = getPool() } = {}) {
   await ensureTables(pool);
-  const [rows] = await pool.query(`SELECT * FROM akrio_freeagent_screen_reads WHERE org_id = ? ORDER BY id DESC LIMIT 1`, [orgId]);
+  const [rows] = await pool.query(`SELECT *, DATE_FORMAT(lock_date, '%Y-%m-%d') AS lock_date_text
+    FROM akrio_freeagent_screen_reads WHERE org_id = ? ORDER BY id DESC LIMIT 1`, [orgId]);
   if (!rows.length) return null;
   const row = rows[0];
   let bankAccounts = [];
@@ -89,6 +97,8 @@ async function getLatestScreenRead(orgId, { pool = getPool() } = {}) {
     id: row.id, clientHost: row.client_host, readAt: row.read_at, readBy: row.read_by_name,
     counts: { invoices: row.invoice_count, bills: row.bill_count, creditNotes: row.credit_note_count, contacts: row.contact_count },
     bankAccounts,
+    lockDate: row.lock_date_text || null,
+    yearEnd: row.year_end_day && row.year_end_month ? { day: row.year_end_day, month: row.year_end_month } : null,
   };
 }
 

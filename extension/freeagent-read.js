@@ -37,7 +37,11 @@
     for (let number = 1; number <= MAX_PAGES; number++) {
       const raw = rawTable(pickTable(await page(pathFor(number))));
       if (!raw) return number === 1 ? null : out;
-      if (!out.headers) out.headers = raw.headers;
+      if (!out.headers) {
+        out.headers = raw.headers;
+        // The list's own totals (bills: "GBP Total Unpaid £..." lines, the whole list's, on every page).
+        out.footer = raw.rows.filter(row => /(^|\s)(total|sub_total)(\s|$)/.test(row.rowClass)).map(row => row.cells.map(cell => cell.text).join(' '));
+      }
       let fresh = 0;
       for (const row of raw.rows) {
         const key = keyOf(row);
@@ -94,24 +98,41 @@
       doc => parser.findTable(doc, 'Bill Date'), firstLink(/^\/bills\/(\d+)$/));
     const active = await contactCards('active');
     const hidden = await contactCards('hidden');
+    // FreeAgent's own "still owed" totals for the open invoices (and credit notes), per currency, from the table's footer.
+    const openDoc = await page('/invoices?view=open_or_overdue&per_page=100');
+    const openTable = parser.findTable(openDoc, 'Total value');
+    const invoiceFooter = openTable && openTable.querySelector('tfoot')
+      ? [...openTable.querySelectorAll('tfoot tr')].map(tr => tr.textContent) : [];
+    // Lock date (latest "Locked to" under Settings > Account Locking; no table = no lock) and year end (Settings >
+    // Accounting Dates > Accounting Periods).
+    const locksDoc = await page('/settings/account_locks');
+    const locksTable = parser.findTable(locksDoc, 'Locked to');
+    const locks = parser.parseLocks(locksTable ? rawTable(locksTable) : null, { dateFormat });
+    if (!locksTable && /active account locks/i.test((locksDoc.body && locksDoc.body.textContent) || '')) locks.problems.push('account locks: table not found');
+    const periodsDoc = await page('/settings/accounting_period_changes');
+    const periodsTable = parser.findTable(periodsDoc, 'Accounting period end');
+    const periods = parser.parseYearEnd(periodsTable ? rawTable(periodsTable) : null, { dateFormat });
     const bankDoc = await page('/bank_accounts');
     const bankTable = rawTable(parser.findTable(bankDoc, 'Unexplained'));
 
     // An empty client has no table at all: that is "nothing there", not a changed page, when FreeAgent says so.
     // Only FreeAgent's own "Create your first invoice/bill" page counts as empty; anything else without a table is a problem.
-    const emptyText = doc => /create your first (invoice|bill)\b/i.test((doc && doc.body && doc.body.textContent) || '');
+    const emptyText = doc => /create\s+your\s+first\s+(invoice|bill)\b/i.test((doc && doc.body && doc.body.textContent) || '');
     const sales = invoiceTable ? parser.parseInvoiceTable(invoiceTable, { dateFormat }) : { invoices: [], creditNotes: [], problems: [] };
     const purchases = billTable ? parser.parseBillTable(billTable, { dateFormat }) : { bills: [], problems: [] };
     if (!invoiceTable && !emptyText(await page('/invoices?view=all'))) result.problems.push('invoices: list not found');
     if (!billTable && !emptyText(await page('/bills?view=all&period=all'))) result.problems.push('bills: list not found');
     const people = parser.parseContacts(active, hidden);
     const bank = bankTable ? parser.parseBankTable(bankTable, { dateFormat }) : { accounts: [], problems: [] };
-    result.problems.push(...sales.problems, ...purchases.problems, ...people.problems, ...bank.problems);
+    result.problems.push(...sales.problems, ...purchases.problems, ...people.problems, ...bank.problems, ...locks.problems, ...periods.problems);
+    // Only when every row was understood: otherwise the totals differ for that reason, already reported.
+    if (!sales.problems.length) result.problems.push(...parser.checkInvoiceTotals(sales.invoices, sales.creditNotes, invoiceFooter));
+    if (!purchases.problems.length) result.problems.push(...parser.checkBillTotals(purchases.bills, (billTable && billTable.footer) || []));
     if (invoiceTable && invoiceTable.truncated) result.truncated.push('invoices');
     if (billTable && billTable.truncated) result.truncated.push('bills');
     Object.assign(result, {
       invoices: sales.invoices, creditNotes: sales.creditNotes, bills: purchases.bills,
-      contacts: people.contacts, bankAccounts: bank.accounts,
+      contacts: people.contacts, bankAccounts: bank.accounts, lockDate: locks.lockDate, yearEnd: periods.yearEnd,
     });
     result.ok = true;
   } catch (error) {

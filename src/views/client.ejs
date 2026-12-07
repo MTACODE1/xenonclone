@@ -520,7 +520,7 @@ const isZohoPage = /^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || '')
       </div>
       <div class="card-body" data-fa-body style="padding: 16px;">Loading…</div>
     </div>
-    <script src="<%= basePath %>/freeagentScreen.js?v=1" defer></script>
+    <script src="<%= basePath %>/freeagentScreen.js?v=2" defer></script>
     <% } %>
 
     <%# Zoho Books clients: hidden. Their bank checks compare Zoho's own bank-feed balance and uncategorised lines (from Zoho's API or the Banking page reading above), never an imported statement or a typed closing balance, and a UAE company has no public filed-accounts register (the UAE Tax Registration card below covers it). %><% if (!isZohoPage) { %><div class="card" id="statement-evidence" style="margin-top: 24px;">

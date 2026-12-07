@@ -24,7 +24,7 @@ function createFreeAgentScreenRouter(deps) {
     getAllOrganisations, getOrganisationByTenantId, getOrganisationByFreeAgentCompanyId, upsertFreeAgentOrganisation,
     staffHasOrgAccess, toggleStaffOrgAccess, mergeEntityCacheAsync, drainCacheSaves,
     rememberScreenClient, getScreenClients, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead,
-    startChecks, defaultPracticeHost,
+    startChecks, defaultPracticeHost, updateOrganisationAccountingSettings,
   } = deps;
   const router = express.Router();
   const canAccess = async (req, orgId) =>
@@ -131,6 +131,11 @@ function createFreeAgentScreenRouter(deps) {
       await drainCacheSaves();
       if (!row.client_host) await setClientHost(org.id, reading.clientHost);
       const readId = await saveScreenRead(org.id, reading, { id: req.session.staffId ?? null, name: req.session.staffName ?? null });
+      // The year end from FreeAgent's accounting periods, saved on the client the way the Xero and Zoho syncs save it,
+      // so the period menu offers this client's own years. No year end read leaves the stored one alone.
+      if (reading.yearEnd) {
+        await updateOrganisationAccountingSettings(org.id, { financialYearEndDay: reading.yearEnd.day, financialYearEndMonth: reading.yearEnd.month });
+      }
       // The checks are worked out again from what was just saved, as a normal sync job (shown on the client's page).
       let checks = 'started';
       try { await startChecks(org); } catch (error) {
@@ -139,6 +144,7 @@ function createFreeAgentScreenRouter(deps) {
       }
       res.json({
         ok: true, readId, name: org.name, checks,
+        lockDate: reading.lockDate, yearEnd: reading.yearEnd,
         counts: { invoices: reading.invoices.length, bills: reading.bills.length, creditNotes: reading.creditNotes.length, contacts: reading.contacts.length, bankAccounts: reading.bankAccounts.length },
       });
     } catch (error) { next(error); }

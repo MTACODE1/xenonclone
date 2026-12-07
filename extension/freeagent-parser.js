@@ -106,6 +106,11 @@
   // the same mapping as freeagentAdapter.js uses for the API. An unknown word is a problem, never a guess.
   const INVOICE_STATUSES = [
     [/^draft\b/i, 'DRAFT'], [/^scheduled\b/i, 'DRAFT'],
+    // "Unpaid – Written-off on 06 Feb 24": the whole invoice written off as a bad debt (API status "Written-off").
+    [/^unpaid\b.*written[\s-]*off\b/i, 'VOIDED'],
+    // "Part Paid – £71.69 written-off on 21 May": part paid and the rest written off, so nothing is owed (API status
+    // "Part written-off"). A "Part Paid" invoice still owing money is not in this list: it is refused, not guessed.
+    [/^part[\s-]*paid\b.*written[\s-]*off\b/i, 'AUTHORISED'],
     [/^part(ly)?[\s-]*written[\s-]*off\b/i, 'AUTHORISED'],
     [/^written[\s-]*off\b/i, 'VOIDED'], [/^refunded\b/i, 'VOIDED'], [/^cancell?ed\b/i, 'VOIDED'],
     [/^paid\b/i, 'PAID'], [/^overpaid\b/i, 'PAID'],
@@ -127,6 +132,7 @@
   }
   // Still owed: the whole total while open (the list shows no part payments; see README note in freeagent-read.js),
   // nothing once paid, written off or refunded. A draft is not owed yet but is kept as Xero keeps it.
+  const writtenOffRest = text => /^part[\s-]*paid\b.*written[\s-]*off\b/i.test(squash(text));
   const dueFor = (status, total) => (status === 'AUTHORISED' || status === 'DRAFT' ? total : 0);
 
   // ---- invoices and credit notes (the one "Invoices" list holds both) ----
@@ -173,7 +179,7 @@
         invoices.push({
           invoiceID: doc.id, invoiceNumber: reference, reference, type: 'ACCREC', status, contact: party, date,
           dueDate: dueDate || date, total: money.amount, subTotal: null, totalTax: null,
-          amountDue: dueFor(status, money.amount), amountPaid: status === 'PAID' ? money.amount : null,
+          amountDue: writtenOffRest(statusText) ? 0 : dueFor(status, money.amount), amountPaid: status === 'PAID' ? money.amount : null,
           currencyCode: money.currency, currencyRate: rateFor(money), lineItems: [],
         });
       }
@@ -306,6 +312,98 @@
     return Boolean(norm(a)) && norm(a) === norm(b);
   };
 
+  // ---- FreeAgent's own totals, to prove nothing owed was missed ----
+  // The lists show each document's total, not part payments. FreeAgent's footers do show what is still owed, per
+  // currency: "GBP Total £35,862.67 Outstanding £35,862.67" under the open invoices (credit notes included, drafts not)
+  // and "GBP Total Unpaid £1,154,354.60" under the bills (the whole list's total, on every page). When the documents
+  // read do not add up to those, something owed is not what the list says (a part payment): the read is refused.
+  const EQUIVALENT = /Currently equivalent to\s*£\s*[\d,.]+\s*at\s*1\s*[A-Z]{3}\s*=\s*[\d.]+\s*[A-Z]{3}/gi;
+  function footerAmount(text) {
+    const value = squash(text).replace(EQUIVALENT, ' ');
+    const match = value.match(/(-)?\s*\(?\s*[^\d\s-]{0,4}\s*(-)?\s*(\d{1,3}(?:,\d{3})*|\d+)(\.\d{2})/);
+    if (!match) return null;
+    return Number((match[1] || match[2] || /\(/.test(value) ? '-' : '') + match[3].replace(/,/g, '') + match[4]);
+  }
+  // Lines of the open-invoice footer -> Map(currency -> outstanding). "Grand Total" (all currencies in pounds) is skipped.
+  function invoiceFooterTotals(lines) {
+    const totals = new Map();
+    for (const raw of lines || []) {
+      const line = squash(raw).replace(EQUIVALENT, ' ');
+      const match = line.match(/^([A-Z]{3}) Total\b(.*?)\bOutstanding\b(.*)$/);
+      if (!match || /grand/i.test(line)) continue;
+      const amount = footerAmount(match[3]);
+      if (amount != null) totals.set(match[1], amount);
+    }
+    return totals;
+  }
+  // Lines of the bill footer -> Map(currency -> unpaid). The last line ("Total Unpaid £..." in pounds) has no code.
+  function billFooterTotals(lines) {
+    const totals = new Map();
+    for (const raw of lines || []) {
+      const line = squash(raw).replace(EQUIVALENT, ' ');
+      const match = line.match(/^([A-Z]{3}) Total Unpaid\b(.*)$/);
+      if (!match) continue;
+      const amount = footerAmount(match[2]);
+      if (amount != null) totals.set(match[1], amount);
+    }
+    return totals;
+  }
+  const BASE = 'GBP';
+  function compareTotals(kind, read, shown) {
+    const problems = [];
+    for (const code of new Set([...read.keys(), ...shown.keys()])) {
+      const mine = Math.round((read.get(code) || 0) * 100) / 100;
+      const theirs = Math.round((shown.get(code) || 0) * 100) / 100;
+      if (Math.abs(mine - theirs) > 0.01) {
+        problems.push(kind + ': FreeAgent shows ' + code + ' ' + theirs.toFixed(2) + ' still owed, the list adds up to ' + mine.toFixed(2) + ' (part payments?)');
+      }
+    }
+    return problems;
+  }
+  function checkInvoiceTotals(invoices, creditNotes, footerLines) {
+    const read = new Map();
+    const add = (code, amount) => read.set(code || BASE, (read.get(code || BASE) || 0) + amount);
+    for (const doc of invoices) if (doc.status === 'AUTHORISED') add(doc.currencyCode, doc.amountDue);
+    for (const note of creditNotes) if (note.status === 'AUTHORISED') add(note.currencyCode, -note.remainingCredit);
+    return compareTotals('invoices', read, invoiceFooterTotals(footerLines));
+  }
+  function checkBillTotals(bills, footerLines) {
+    const read = new Map();
+    for (const doc of bills) if (doc.status === 'AUTHORISED') read.set(doc.currencyCode || BASE, (read.get(doc.currencyCode || BASE) || 0) + doc.amountDue);
+    return compareTotals('bills', read, billFooterTotals(footerLines));
+  }
+
+  // ---- lock date and year end (Settings > Account Locking, Settings > Accounting Dates > Accounting Periods) ----
+  // Account Locking lists every active lock ("End Of Year 2022/23 | 29 Jan 23"): the lock date is the latest
+  // "Locked to". No table means no lock.
+  function parseLocks(table, { dateFormat = 'dd-mm-yyyy' } = {}) {
+    if (!table) return { lockDate: null, problems: [] };
+    const { found, missing } = columns(table.headers, { to: 'Locked to' });
+    if (missing.length) return { lockDate: null, problems: ['account locks: missing column Locked to'] };
+    const problems = [];
+    let latest = null;
+    for (const row of table.rows || []) {
+      const text = squash(row.cells[found.to] && row.cells[found.to].text);
+      const date = parseDate(text, dateFormat);
+      if (!date) { problems.push('account locks: date "' + text.slice(0, 20) + '"'); continue; }
+      if (!latest || date > latest) latest = date;
+    }
+    return { lockDate: latest, problems };
+  }
+  // The latest accounting period ("12 months to 29 Jan 23, then every 12 months") gives the year end's day and month.
+  function parseYearEnd(table, { dateFormat = 'dd-mm-yyyy' } = {}) {
+    if (!table) return { yearEnd: null, problems: ['accounting periods: table not found'] };
+    const { found, missing } = columns(table.headers, { end: 'Accounting period end' });
+    if (missing.length) return { yearEnd: null, problems: ['accounting periods: missing column Accounting period end'] };
+    const rows = table.rows || [];
+    const last = rows[rows.length - 1];
+    const text = squash(last && last.cells[found.end] && last.cells[found.end].text);
+    const match = text.match(/\bto\s+(.+?)(?:,|$)/i);
+    const date = match ? parseDate(match[1], dateFormat) : null;
+    if (!date) return { yearEnd: null, problems: ['accounting periods: year end "' + text.slice(0, 40) + '"'] };
+    return { yearEnd: { day: Number(date.slice(8, 10)), month: Number(date.slice(5, 7)) }, problems: [] };
+  }
+
   // ---- from the page ----
   // A table element as plain data: its headings (the last heading row: the practice dashboard puts a bulk-action
   // row above the real one), and for each body row its class, whether it shows a paperclip, and each cell's text
@@ -339,6 +437,7 @@
     isFreeAgentHost, isSignInHost, isClientAccessId, clientAccessUrl, practiceClientsUrl,
     parseDate, parseMoney, isDateFormat, dateFormatFrom, DATE_FORMATS, parseInvoiceTable, parseBillTable, parseContacts, parseBankTable, parsePracticeClients,
     viewingName, sameName, rawTable, findTable,
+    invoiceFooterTotals, billFooterTotals, checkInvoiceTotals, checkBillTotals, parseLocks, parseYearEnd,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.AkrioFreeAgentParser = api;

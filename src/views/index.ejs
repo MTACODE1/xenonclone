@@ -96,7 +96,7 @@
   <%_ if (orgs.some(o => !o.xero_tenant_id && /^fas-\d{1,12}$/.test(String(o.freeagent_company_id || '')))) { _%>
   <div data-fa-all data-base-path="<%= basePath %>" data-csrf="<%= csrfToken %>"
        style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 12px 0;"></div>
-  <script src="<%= basePath %>/freeagentScreen.js?v=1" defer></script>
+  <script src="<%= basePath %>/freeagentScreen.js?v=2" defer></script>
   <%_ } _%>
 
   <div class="table-wrap">

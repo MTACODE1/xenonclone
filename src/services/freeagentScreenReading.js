@@ -162,7 +162,18 @@ function validateFreeAgentReading(body) {
     creditNotes: unique(list(reading.creditNotes, MAX_DOCUMENTS, 'Credit notes').map(creditNote), 'creditNoteID', 'Credit notes'),
     contacts: unique(list(reading.contacts, MAX_CONTACTS, 'Contacts').map(contact), 'contactID', 'Contacts'),
     bankAccounts: list(reading.bankAccounts, MAX_BANK_ACCOUNTS, 'Bank accounts').map(bankAccount),
+    // Settings > Account Locking (latest "Locked to"; null = no lock) and the accounting periods' year end.
+    lockDate: date(reading.lockDate, 'The lock date', { allowNull: true }),
+    yearEnd: yearEnd(reading.yearEnd),
   };
+}
+function yearEnd(value) {
+  if (value == null) return null;
+  if (!isPlainObject(value) || !Number.isInteger(value.day) || !Number.isInteger(value.month)
+    || value.month < 1 || value.month > 12 || value.day < 1 || value.day > new Date(Date.UTC(2024, value.month, 0)).getUTCDate()) {
+    fail('The year end is not a real day and month');
+  }
+  return { day: value.day, month: value.month };
 }
 
 // The practice's clients a page asks to add: [{ id, name }].

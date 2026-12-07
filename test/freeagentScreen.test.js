@@ -178,6 +178,53 @@ test('hosts, money, dates and the banner', () => {
   assert.equal(parser.sameName('Made Up One Ltd', 'Made Up Two Ltd'), false);
 });
 
+test('written-off invoices: whole (voided) and the rest of a part-paid one (nothing owed); a plain "Part Paid" is refused', () => {
+  const table = JSON.parse(JSON.stringify(INVOICES));
+  table.rows = [table.rows[0], table.rows[1], table.rows[2]];
+  table.rows[0].cells[6].text = 'Part Paid – £71.69 written-off on 21 May 26';
+  table.rows[1].cells[6].text = 'Unpaid – Written-off on 06 Feb 24';
+  table.rows[2].cells[6].text = 'Part Paid – £10.00 due';
+  const { invoices, problems } = parser.parseInvoiceTable(table);
+  assert.deepEqual(invoices.map(i => [i.invoiceID, i.status, i.amountDue]), [['101', 'AUTHORISED', 0], ['102', 'VOIDED', 0]]);
+  assert.deepEqual(problems, ['invoice 103: status "Part Paid – £10.00 due"']);
+});
+
+test('FreeAgent\'s own totals: what the list adds up to must be what FreeAgent says is still owed', () => {
+  const { invoices, creditNotes } = parser.parseInvoiceTable(INVOICES);
+  // Owed: 258 (GBP) - 120 credit note = 138; USD 242.
+  const footer = ['GBP Grand Total £324.37 Outstanding £324.37', 'GBP Total £138.00 Outstanding £138.00',
+    'USD Total $242.00 Currently equivalent to £186.37at 1 USD = 0.77011 GBP Outstanding $242.00 Currently equivalent to £186.37at 1 USD = 0.77011 GBP',
+    '(Totals exclude invoices in draft)'];
+  assert.deepEqual([...parser.invoiceFooterTotals(footer)], [['GBP', 138], ['USD', 242]]);
+  assert.deepEqual(parser.checkInvoiceTotals(invoices, creditNotes, footer), []);
+  // A part payment: FreeAgent says less is owed than the list's totals.
+  const partPaid = footer.map(line => line.replace('Outstanding £138.00', 'Outstanding £100.00'));
+  assert.deepEqual(parser.checkInvoiceTotals(invoices, creditNotes, partPaid),
+    ['invoices: FreeAgent shows GBP 100.00 still owed, the list adds up to 138.00 (part payments?)']);
+  // No open invoices: no footer, and nothing may be owed.
+  assert.equal(parser.checkInvoiceTotals(invoices, creditNotes, []).length, 2);
+  const { bills } = parser.parseBillTable(BILLS);
+  const billFooter = ['GBP Total Unpaid £199.00', 'EUR Total Unpaid €4.20 Currently equivalent to £3.50at 1 EUR = 0.83339 GBP', 'Total Unpaid £202.50'];
+  assert.deepEqual([...parser.billFooterTotals(billFooter)], [['GBP', 199], ['EUR', 4.2]]);
+  assert.deepEqual(parser.checkBillTotals(bills, billFooter), []);
+  assert.equal(parser.checkBillTotals(bills, ['GBP Total Unpaid £150.00', 'EUR Total Unpaid €4.20']).length, 1);
+  assert.deepEqual([...parser.billFooterTotals(['ZAR Total Unpaid R45,000.00', 'PLN Total Unpaid 47.00 zl', 'NGN Total Unpaid N 425.00'])],
+    [['ZAR', 45000], ['PLN', 47], ['NGN', 425]]);
+});
+
+test('lock date (latest "Locked to") and year end (latest accounting period)', () => {
+  const locks = { headers: ['Locked by', 'Locked to'], rows: [row([cell('End Of Year 2021/22'), cell('29 Jan 22')]), row([cell('End Of Year 2022/23'), cell('29 Jan 23')])] };
+  assert.deepEqual(parser.parseLocks(locks, { dateFormat: 'dd mmm yy' }), { lockDate: '2023-01-29', problems: [] });
+  assert.deepEqual(parser.parseLocks(null), { lockDate: null, problems: [] }, 'no table: no lock');
+  assert.equal(parser.parseLocks(locks).problems.length, 2, 'read in the wrong format it is refused');
+  const periods = { headers: ['Accounting period start', 'Accounting period end', 'Actions'],
+    rows: [row([cell('30 Jan 22'), cell('12 months to 29 Jan 23, then every 12 months'), cell('Accounting period is locked')])] };
+  assert.deepEqual(parser.parseYearEnd(periods, { dateFormat: 'dd mmm yy' }), { yearEnd: { day: 29, month: 1 }, problems: [] });
+  const demo = { headers: periods.headers, rows: [row([cell('13-03-2022'), cell('12 months to 12-03-2023, then every 12 months'), cell('')])] };
+  assert.deepEqual(parser.parseYearEnd(demo).yearEnd, { day: 12, month: 3 });
+  assert.equal(parser.parseYearEnd(null).problems.length, 1);
+});
+
 // ---- what Verify accepts ----
 function goodReading() {
   const sales = parser.parseInvoiceTable(INVOICES);
@@ -185,6 +232,7 @@ function goodReading() {
     clientId: '175741', practiceHost: 'madeuppractice.freeagent.com', clientHost: 'madeupone.freeagent.com', viewing: 'Made Up One Ltd',
     invoices: sales.invoices, creditNotes: sales.creditNotes, bills: parser.parseBillTable(BILLS).bills,
     contacts: parser.parseContacts([{ id: '201', name: 'Made Up One Ltd' }], []).contacts, bankAccounts: parser.parseBankTable(BANK).accounts,
+    lockDate: '2023-01-29', yearEnd: { day: 29, month: 1 },
   };
 }
 
@@ -213,6 +261,8 @@ test('validation: anything malformed refuses the whole read', () => {
     reading => { reading.viewing = ''; },
     reading => { reading.invoices[3].currencyRate = -1; },
     reading => { reading.invoices[0].currencyRate = 1.3; },
+    reading => { reading.lockDate = '29 Jan 23'; },
+    reading => { reading.yearEnd = { day: 30, month: 2 }; },
   ];
   for (const [index, spoil] of cases.entries()) {
     const reading = goodReading();
@@ -225,7 +275,7 @@ test('validation: anything malformed refuses the whole read', () => {
 
 // ---- the routes ----
 function harness({ role = 'admin', access = true, orgName = 'Made Up One Ltd', screenRow } = {}) {
-  const calls = { merged: [], saved: [], checks: [], added: [], hosts: [] };
+  const calls = { merged: [], saved: [], checks: [], added: [], hosts: [], yearEnd: [] };
   const orgs = new Map();
   orgs.set('fas-175741', { id: 11, name: orgName, xero_tenant_id: null, freeagent_company_id: 'fas-175741', connection_status: 'connected' });
   const screen = new Map([[11, screenRow === undefined
@@ -249,6 +299,7 @@ function harness({ role = 'admin', access = true, orgName = 'Made Up One Ltd', s
     getLatestScreenRead: async () => null,
     startChecks: async org => calls.checks.push(org.id),
     defaultPracticeHost: () => 'madeuppractice.freeagent.com',
+    updateOrganisationAccountingSettings: async (orgId, data) => calls.yearEnd.push([orgId, data.financialYearEndDay, data.financialYearEndMonth]),
   };
   const app = express();
   app.use((req, res, next) => { req.session = { csrfToken: 'tok', staffRole: role, staffId: 5, staffName: 'Made Up Staff' }; next(); });
@@ -273,6 +324,7 @@ test('route: a good read is saved, replaces the stored documents in full and sta
   assert.deepEqual(calls.saved, [[11, 4, 5]]);
   assert.deepEqual(calls.hosts, [[11, 'madeupone.freeagent.com']], 'the address of the first read is kept');
   assert.deepEqual(calls.checks, [11]);
+  assert.deepEqual(calls.yearEnd, [[11, 29, 1]], 'the year end read from FreeAgent is saved on the client');
 });
 
 test('route: the read must be this client (name, address, practice, form token, access)', async () => {

@@ -91,18 +91,27 @@ async function runFreeAgentSync(companyId, progressCallback, options = {}) {
   if (!org) throw new Error('Organisation not found');
   const orgId = org.id;
   const runId = options.runId;
+  let lockDate = null;
   if (isScreenClient(companyId)) {
     await hydrateOrgIfEmpty(orgId);
-    if (!(await require('../db/freeagentScreenReads').hasScreenRead(orgId))) {
+    const latest = await require('../db/freeagentScreenReads').getLatestScreenRead(orgId);
+    if (!latest) {
       throw new Error('This FreeAgent client has not been read yet. Click "Read from FreeAgent" on its page (the Akrio Verify extension and the practice login are needed).');
     }
     options = { ...options, screenRead: true };
+    // A practice-login client: the lock date from FreeAgent's Account Locking page at the last read, and the year end
+    // saved on the client from its accounting periods (routes/freeagentScreen.js), as Xero and Zoho clients have.
+    lockDate = latest.lockDate || null;
   }
 
-  // No FreeAgent equivalent wired up yet for lock date / financial year end (Stage 2) — resolve
-  // against whatever period the caller asked for with no lock-date override, same as a Xero
-  // client would get before its first-ever sync populates one.
-  const period = resolvePeriod(options.period || {}, { lockDate: null, ledgerName: 'FreeAgent', asOf: options.asOf });
+  // An API client still has no lock date or year end wired up (Stage 2): resolved with no lock-date override, as
+  // before. A practice-login client uses the lock date and year end read from FreeAgent's settings pages.
+  const period = resolvePeriod(options.period || {}, {
+    lockDate, ledgerName: 'FreeAgent', asOf: options.asOf,
+    ...(options.screenRead ? {
+      financialYearEndDay: org.financial_year_end_day ?? undefined, financialYearEndMonth: org.financial_year_end_month ?? undefined,
+    } : {}),
+  });
 
   // Contacts are read once and shared by the invoice, bill and credit note reads (they used to be
   // read four times per sync).
@@ -129,7 +138,7 @@ async function runFreeAgentSync(companyId, progressCallback, options = {}) {
     orgId, runId, 'credit_note', async since => fetchAllCreditNotes(companyId, since, await contactMap()), options
   );
   return runLedgerChecks({
-    org, runId, period, invoices, contacts, credits: allCredits, options, emit,
+    org, runId, period, invoices, contacts, credits: allCredits, options, emit, lockDate,
     // A practice-login client's foreign documents carry FreeAgent's own conversion to pounds (its "Currently equivalent
     // to £..." figure), so they are counted in pounds like Zoho's and QuickBooks'. An API client is unchanged.
     ...(options.screenRead

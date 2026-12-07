@@ -12,9 +12,9 @@ const stored = { invoice: [{ invoiceID: '1', type: 'ACCREC' }], contact: [], cre
 let hasRead = true;
 stub('../src/db/xeroCacheStore', { hydrateOrgIfEmpty: async () => {}, drain: async () => {} });
 stub('../src/services/freeagentAdapter', new Proxy({}, { get: (target, name) => async () => { apiCalls.push(name); return []; } }));
-stub('../src/db/freeagentScreenReads', { hasScreenRead: async () => hasRead });
+stub('../src/db/freeagentScreenReads', { getLatestScreenRead: async () => (hasRead ? { lockDate: '2023-01-29' } : null) });
 stub('../src/db/queries', {
-  getOrganisationByFreeAgentCompanyId: async id => ({ id: 3, name: 'Made Up Ltd', freeagent_company_id: id }),
+  getOrganisationByFreeAgentCompanyId: async id => ({ id: 3, name: 'Made Up Ltd', freeagent_company_id: id, financial_year_end_day: 29, financial_year_end_month: 1 }),
   upsertFreeAgentOrganisation: async () => {},
   mergeEntityCacheAsync: async () => { apiCalls.push('merge'); },
   getCachedEntitiesAsync: async (orgId, type) => stored[type],
@@ -33,6 +33,9 @@ test('a practice-login client runs its checks on the saved read, with no FreeAge
   assert.deepEqual(seen[0].credits, [], 'no credit notes is a real answer, not missing data');
   assert.equal(seen[0].ledger.exchangeRates, true, 'foreign documents are counted at FreeAgent\'s converted figure');
   assert.equal(seen[0].baseCurrency, 'GBP');
+  // The lock date read from FreeAgent's Account Locking page starts "Since lock date", as for Xero and Zoho.
+  assert.equal(seen[0].lockDate, '2023-01-29');
+  assert.equal(seen[0].period.start, '2023-01-29');
 });
 
 test('a practice-login client never read yet says how to read it', async () => {
@@ -46,4 +49,5 @@ test('an API-connected FreeAgent client still reads FreeAgent as before', async 
   await syncFreeAgentOrganisation('35963', null, {});
   assert.ok(apiCalls.includes('fetchAllInvoices') && apiCalls.includes('merge'));
   assert.equal(seen[seen.length - 1].ledger.exchangeRates, undefined, 'an API client is unchanged');
+  assert.equal(seen[seen.length - 1].lockDate, null, 'an API client still has no lock date');
 });

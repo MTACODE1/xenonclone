@@ -490,6 +490,7 @@ async function readFreeAgentClient(practiceHost, clientId, name, clientHost, pro
       reading: {
         clientId: String(clientId), practiceHost, clientHost: landed.host, viewing: page.viewing,
         invoices: page.invoices, creditNotes: page.creditNotes, bills: page.bills, contacts: page.contacts, bankAccounts: page.bankAccounts,
+        lockDate: page.lockDate, yearEnd: page.yearEnd, dateFormat: page.dateFormat,
       },
     };
   } catch (error) {
