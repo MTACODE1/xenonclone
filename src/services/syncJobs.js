@@ -232,6 +232,12 @@ async function getJob(id) {
   return publicJob(rows[0]);
 }
 
+// Which client a job belongs to (null if there is no such job), for the staff access check on the job routes.
+async function getJobOrgId(id) {
+  const [rows] = await getPool().query(`SELECT org_id FROM akrio_sync_jobs WHERE id = ?`, [id]);
+  return rows[0] ? rows[0].org_id : null;
+}
+
 // For the Client List page on load: without this, a queued/running job is invisible after a
 // refresh (or to anyone who didn't personally click Sync) until it finishes, since the live
 // progress stream only exists in the browser tab that started it. Returns a Map keyed by org_id
@@ -290,4 +296,4 @@ async function cancelJob(id) {
   }
 })();
 
-module.exports = { cancelJob, getActiveJobsByOrg, getJob, startJob, subscribe, transient };
+module.exports = { cancelJob, getActiveJobsByOrg, getJob, getJobOrgId, startJob, subscribe, transient };

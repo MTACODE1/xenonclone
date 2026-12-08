@@ -227,12 +227,13 @@
     </div>
     <p class="text-muted" style="margin-bottom:16px;">Select your client's bookkeeping data...</p>
     <div class="provider-grid">
-      <a href="<%= basePath %>/auth/connect" class="provider-btn provider-xero">Connect to Xero</a>
-      <% if (ledgerReady('quickbooks')) { %><a href="<%= basePath %>/auth/quickbooks/connect" class="provider-btn provider-xero">Connect to QuickBooks</a><% } else { %><button type="button" class="provider-btn provider-disabled" disabled title="Waiting for the QuickBooks app keys">Connect to QuickBooks</button><% } %>
-      <a href="<%= basePath %>/auth/freeagent/connect" class="provider-btn provider-xero">Connect to FreeAgent</a>
+      <% const mayUse = typeof staffAllowsLedger === 'function' ? staffAllowsLedger : () => true; %>
+      <% if (mayUse('xero')) { %><a href="<%= basePath %>/auth/connect" class="provider-btn provider-xero">Connect to Xero</a><% } %>
+      <% if (!mayUse('quickbooks')) { %><% } else if (ledgerReady('quickbooks')) { %><a href="<%= basePath %>/auth/quickbooks/connect" class="provider-btn provider-xero">Connect to QuickBooks</a><% } else { %><button type="button" class="provider-btn provider-disabled" disabled title="Waiting for the QuickBooks app keys">Connect to QuickBooks</button><% } %>
+      <% if (mayUse('freeagent')) { %><a href="<%= basePath %>/auth/freeagent/connect" class="provider-btn provider-xero">Connect to FreeAgent</a>
       <a href="<%= basePath %>/freeagent-clients" class="provider-btn provider-xero" title="Pick clients from the FreeAgent practice dashboard; the Akrio Verify extension reads them through your practice login">Add FreeAgent clients (practice login)</a>
-<% if (process.env.FREEAGENT_PRACTICE_CLIENT_ID && process.env.FREEAGENT_PRACTICE_CLIENT_SECRET && process.env.FREEAGENT_PRACTICE_REDIRECT_URI) { %>      <a href="<%= basePath %>/auth/freeagent/practice/connect" class="provider-btn provider-xero" title="Sign in once with the practice login and pick the clients to add">Connect FreeAgent practice (many clients)</a>
-<% } %>      <% if (ledgerReady('zoho')) { %><a href="<%= basePath %>/auth/zoho/connect" class="provider-btn provider-xero">Connect to Zoho Books</a><% } else { %><button type="button" class="provider-btn provider-disabled" disabled title="Waiting for the Zoho Books app keys">Connect to Zoho Books</button><% } %>
+<% } %><% if (mayUse('freeagent') && process.env.FREEAGENT_PRACTICE_CLIENT_ID && process.env.FREEAGENT_PRACTICE_CLIENT_SECRET && process.env.FREEAGENT_PRACTICE_REDIRECT_URI) { %>      <a href="<%= basePath %>/auth/freeagent/practice/connect" class="provider-btn provider-xero" title="Sign in once with the practice login and pick the clients to add">Connect FreeAgent practice (many clients)</a>
+<% } %>      <% if (!mayUse('zoho')) { %><% } else if (ledgerReady('zoho')) { %><a href="<%= basePath %>/auth/zoho/connect" class="provider-btn provider-xero">Connect to Zoho Books</a><% } else { %><button type="button" class="provider-btn provider-disabled" disabled title="Waiting for the Zoho Books app keys">Connect to Zoho Books</button><% } %>
       <button type="button" class="provider-btn provider-disabled" disabled title="Coming soon">Connect to Sage</button>
     </div>
   </div>

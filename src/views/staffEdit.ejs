@@ -7,6 +7,10 @@
   </a>
   <h4><%= staff.name %> — Client Access</h4>
   <p><%= staff.mtakpi_staff_name %> &bull; <%= staff.role %></p>
+  <p class="text-muted" style="font-size:0.8125rem;">
+    Ledgers: <%= staff.role !== 'staff' ? 'all (included in role)' : (ledgers === null ? 'all' : (ledgers.length ? ledgers.map(key => ({ xero: 'Xero', freeagent: 'FreeAgent', quickbooks: 'QuickBooks', zoho: 'Zoho Books' })[key]).join(', ') : 'none')) %>
+    &mdash; set in MTA KPI, Manage Staff Members. An assigned client in another ledger stays assigned but is not shown to them.
+  </p>
 </div>
 
 <div class="card" style="max-width: 500px;">
@@ -16,7 +20,8 @@
       <label style="display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--divider);">
         <input type="checkbox" name="org_ids" value="<%= org.id %>" <%= org.assigned ? 'checked' : '' %>>
         <%= org.name %>
-        <span class="text-muted" style="margin-left:auto; font-size:0.75rem;"><%= org.client_ref || '' %></span>
+        <% if (org.hiddenByLedger) { %><span class="chip chip-default" style="font-size:0.6875rem;" title="Not shown to this staff member: their ledgers do not include <%= org.ledgerLabel || 'this client' %>">Hidden: <%= org.ledgerLabel || 'no ledger' %></span><% } %>
+        <span class="text-muted" style="margin-left:auto; font-size:0.75rem;"><%= org.ledgerLabel %><%= org.ledgerLabel && org.client_ref ? ' · ' : '' %><%= org.client_ref || '' %></span>
       </label>
     <% }) %>
     <button type="submit" class="btn btn-primary" style="margin-top:16px;">Save Access</button>

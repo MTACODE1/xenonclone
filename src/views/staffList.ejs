@@ -16,7 +16,7 @@
   <table class="data-table" id="staffTable">
     <thead>
       <tr>
-        <th>Name</th><th>MTAKPI Staff Name</th><th>Role</th><th>Settings Access</th><th>Client Access</th><th>Status</th><th>Actions</th>
+        <th>Name</th><th>MTAKPI Staff Name</th><th>Role</th><th>Settings Access</th><th>Ledgers</th><th>Client Access</th><th>Status</th><th>Actions</th>
       </tr>
     </thead>
     <tbody>
@@ -63,6 +63,12 @@
             <% } else { %>
               <span class="text-muted" style="font-size:0.75rem;"><%= s.can_manage_settings ? 'Yes' : 'No' %></span>
             <% } %>
+          </td>
+          <td title="Set in MTA KPI, Manage Staff Members">
+            <% if (s.role !== 'staff') { %><span class="text-muted" style="font-size:0.75rem;">All (role)</span>
+            <% } else if (s.ledgers === null) { %><span class="text-muted" style="font-size:0.75rem;">All</span>
+            <% } else if (!s.ledgers.length) { %><span class="chip chip-default">None</span>
+            <% } else { s.ledgers.forEach(key => { %><span class="chip" style="margin-right:4px;"><%= ({ xero: 'Xero', freeagent: 'FreeAgent', quickbooks: 'QuickBooks', zoho: 'Zoho' })[key] %></span><% }) } %>
           </td>
           <td><a href="<%= basePath %>/staff/<%= s.id %>/edit"><%= s.orgCount %> client<%= s.orgCount === 1 ? '' : 's' %></a></td>
           <td>

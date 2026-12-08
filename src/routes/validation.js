@@ -6,7 +6,7 @@ const path = require('path');
 const {
   createValidationSnapshot, getActiveValidationRuns, getAllOrganisations,
   getValidationGateAssurances, getValidationRunForPeriod, getValidationSnapshots,
-  setValidationGateAssurance,
+  setValidationGateAssurance, getOrgIdsForStaff,
 } = require('../db/queries');
 const { CHECK_DEFINITIONS } = require('../services/checkRules');
 const {
@@ -14,6 +14,19 @@ const {
 } = require('../services/validationGate');
 
 const router = express.Router();
+const { isStaffManager } = require('../services/staffPermissions');
+
+// Staff see and record validation only for the clients they can see (assigned to them and in one of
+// their ledgers); admins and super admins see every client, as before.
+async function visibleOrgIds(req) {
+  if (isStaffManager(req.session.staffRole)) return null;
+  return new Set(await getOrgIdsForStaff(req.session.staffId));
+}
+async function visibleOrganisations(req) {
+  const allowed = await visibleOrgIds(req);
+  const orgs = await getAllOrganisations();
+  return allowed ? orgs.filter(org => allowed.has(org.id)) : orgs;
+}
 const evidenceDir = path.join(__dirname, '../../data/validation-evidence');
 fs.mkdirSync(evidenceDir, { recursive: true });
 const upload = multer({
@@ -130,8 +143,8 @@ function validatePayload(payload) {
   return payload;
 }
 
-async function gateState() {
-  const snapshots = await getValidationSnapshots();
+async function gateState(allowed = null) {
+  const snapshots = (await getValidationSnapshots()).filter(snapshot => !allowed || allowed.has(snapshot.orgId));
   const assurances = getValidationGateAssurances();
   const activeRuns = await getActiveValidationRuns();
   // Snapshots are newest-first. Bind each org to the run for its newest snapshot's period
@@ -151,10 +164,10 @@ async function gateState() {
 
 router.get('/', async (req, res, next) => {
   try {
-    const state = await gateState();
+    const state = await gateState(await visibleOrgIds(req));
     res.render('validation', {
       ...state,
-      organisations: await getAllOrganisations(),
+      organisations: await visibleOrganisations(req),
       checkDefinitions: CHECK_DEFINITIONS,
       checkSupport: CHECK_SUPPORT,
       profileTags: PROFILE_TAGS,
@@ -171,7 +184,7 @@ router.get('/guide', (req, res) => {
 
 router.get('/result.json', async (req, res, next) => {
   try {
-    const state = await gateState();
+    const state = await gateState(await visibleOrgIds(req));
     res.setHeader('Content-Disposition', 'attachment; filename="xenon-validation-gate.json"');
     res.json({
       ...state.gate,
@@ -192,7 +205,7 @@ router.post('/import', upload.single('validation_file'), async (req, res) => {
     if (!req.file) throw new Error('Choose a JSON or CSV file');
     const extension = path.extname(req.file.originalname).toLowerCase();
     if (!['.json', '.csv'].includes(extension)) throw new Error('Only .json and .csv files are accepted');
-    const org = (await getAllOrganisations()).find(item => String(item.id) === String(req.body.org_id));
+    const org = (await visibleOrganisations(req)).find(item => String(item.id) === String(req.body.org_id));
     if (!org) throw new Error('Select a connected organisation');
     const text = req.file.buffer.toString('utf8').replace(/^\uFEFF/, '');
     let raw;
@@ -228,7 +241,7 @@ router.post('/import', upload.single('validation_file'), async (req, res) => {
 router.post('/manual', async (req, res) => {
   try {
     if (!csrfValid(req)) return res.status(403).send('Invalid CSRF token');
-    const org = (await getAllOrganisations()).find(item => String(item.id) === String(req.body.org_id));
+    const org = (await visibleOrganisations(req)).find(item => String(item.id) === String(req.body.org_id));
     if (!org) throw new Error('Select a connected organisation');
     const checks = CHECK_DEFINITIONS.map(definition => ({
       type: definition.type,

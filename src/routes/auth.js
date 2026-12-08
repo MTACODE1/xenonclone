@@ -3,15 +3,20 @@ const router = express.Router();
 const { createXeroClient } = require('../services/xeroClient');
 const {
   upsertToken, upsertOrganisation, markOrganisationDisconnected, deleteToken, getToken,
-  getOrganisationByTenantId, toggleStaffOrgAccess,
+  getOrganisationByTenantId, toggleStaffOrgAccess, getStaffById, staffHasOrgAccess,
 } = require('../db/queries');
-const { isStaffManager } = require('../services/staffPermissions');
+const { isStaffManager, staffAllowsLedger } = require('../services/staffPermissions');
 const crypto = require('crypto');
 // Required lazily: dashboard.js exports the router plus startOrganisationJob.
 const startOrganisationJob = (...args) => require('./dashboard').startOrganisationJob(...args);
 
 router.get('/connect', async (req, res) => {
   try {
+    // A staff member whose ledgers (MTA KPI, Manage Staff Members) leave out Xero cannot connect a
+    // Xero client: they would not see it afterwards.
+    if (!isStaffManager(req.session.staffRole) && !staffAllowsLedger(await getStaffById(req.session.staffId), 'xero')) {
+      return res.status(403).send('Xero is not one of your ledgers. Ask an admin to add it in MTA KPI, Manage Staff Members.');
+    }
     const state = crypto.randomBytes(16).toString('hex');
     req.session.oauthState = state;
     const xero = createXeroClient(state);
@@ -106,6 +111,17 @@ router.post('/disconnect/:tenantId', express.urlencoded({ extended: true }), asy
   const { tenantId } = req.params;
   if (!req.session.csrfToken || req.body.csrf_token !== req.session.csrfToken) {
     return res.status(403).send('Invalid form token');
+  }
+  try {
+    if (!isStaffManager(req.session.staffRole)) {
+      const org = await getOrganisationByTenantId(tenantId);
+      if (!org || !(await staffHasOrgAccess(req.session.staffId, org.id))) {
+        return res.status(403).send('You do not have access to this client');
+      }
+    }
+  } catch (err) {
+    console.error('Disconnect access check error:', err.message);
+    return res.status(500).send('Could not check access to this client. Please try again.');
   }
   try {
     const xero = createXeroClient();

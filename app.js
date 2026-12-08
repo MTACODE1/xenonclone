@@ -15,7 +15,7 @@ const { syncNonXeroOrganisation } = require('./src/services/ledgers');
 const { startJob } = require('./src/services/syncJobs');
 const MysqlSessionStore = require('./src/services/mysqlSessionStore');
 const { bootstrapAdmin } = require('./src/services/bootstrapAdmin');
-const { isStaffManager, canAccessSettings } = require('./src/services/staffPermissions');
+const { isStaffManager, canAccessSettings, staffAllowsLedger } = require('./src/services/staffPermissions');
 
 // Init DB on startup
 getDb();
@@ -99,8 +99,10 @@ app.use(async (req, res, next) => {
     res.locals.staffName = req.session.staffName || null;
     res.locals.staffRole = req.session.staffRole || null;
     res.locals.isStaffManager = isStaffManager(req.session.staffRole);
-    res.locals.canAccessSettings = res.locals.isStaffManager
-      || (req.session.staffId ? canAccessSettings(await getStaffById(req.session.staffId)) : false);
+    const staffRow = !res.locals.isStaffManager && req.session.staffId ? await getStaffById(req.session.staffId) : null;
+    res.locals.canAccessSettings = res.locals.isStaffManager || (staffRow ? canAccessSettings(staffRow) : false);
+    // Which ledgers' connect buttons to show (MTA KPI, Manage Staff Members); admins see them all.
+    res.locals.staffAllowsLedger = key => res.locals.isStaffManager || staffAllowsLedger(staffRow, key);
     // Every root-relative link/form/asset in the views is written as "<%= basePath %>/...",
     // so the whole app moves cleanly under a path prefix (e.g. /akrio-verify) with one change.
     res.locals.basePath = BASE_PATH;
@@ -245,7 +247,11 @@ function startListening() {
 // Logs any stretch where the server could not answer for over 3 seconds, and what it was doing (eventLoopWatch.js).
 require('./src/services/eventLoopWatch').startEventLoopWatch();
 
-bootstrapAdmin().then(() => restoreSettingsFromMysql()
+bootstrapAdmin().then(() => {
+  // Adds akrio_staff_users.ledger_access if missing, in the background (never throws, never holds start-up;
+  // until it is known to exist, staff access uses the assignments alone).
+  require('./src/db/queries').staffLedgerColumnReady().catch(() => {});
+}).then(() => restoreSettingsFromMysql()
   .then(count => console.log(`[settings] restored ${count} saved setting(s) from MySQL`))
   .catch(err => console.error('[settings] restore from MySQL failed:', err.message))
 ).then(() => {

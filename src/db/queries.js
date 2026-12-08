@@ -2376,15 +2376,112 @@ async function deleteStaff(id) {
   await getPool().query(`DELETE FROM akrio_staff_users WHERE id = ?`, [id]);
 }
 
+// Ledger access (which accounting systems a staff member may see clients in) is set on MTA KPI's
+// Manage Staff Members page and saved in akrio_staff_users.ledger_access: NULL = no limit, else a
+// comma list such as "xero,freeagent" (see staffPermissions.parseLedgerAccess). Both apps add the
+// column if it is missing. Until it exists here, the checks below fall back to the assignments
+// alone (today's behaviour), so a missing column can never lock every staff member out.
+const LEDGER_COLUMN_RETRY_MS = 60 * 1000;
+const LEDGER_COLUMN_WAIT_MS = 3000;
+let ledgerColumnState = null; // { ready: Promise<boolean>, checkedAt, ok }
+
+// Adds the column if it is missing. The ALTER runs on its own connection with a 5 s lock wait, so a
+// session holding the table (e.g. an open DBeaver transaction) makes it fail fast, never hang.
+async function ensureStaffLedgerColumn(pool = getPool()) {
+  const [present] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'akrio_staff_users' AND COLUMN_NAME = 'ledger_access'`
+  );
+  if (present.length) return true;
+  const conn = await pool.getConnection();
+  try {
+    await conn.query(`SET SESSION lock_wait_timeout = 5`);
+    try {
+      await conn.query(`ALTER TABLE akrio_staff_users ADD COLUMN ledger_access VARCHAR(64) NULL`);
+    } catch (error) {
+      if (error.errno !== 1060) throw error; // 1060: added meanwhile by MTA KPI
+    }
+  } finally {
+    try { await conn.query(`SET SESSION lock_wait_timeout = DEFAULT`); } catch (error) { /* connection is released anyway */ }
+    conn.release();
+  }
+  return true;
+}
+
+// True once the column is known to exist. Never waits more than 3 s: while the check is still running
+// the answer is false (assignments only, today's behaviour) and the check carries on in the background.
+async function staffLedgerColumnReady() {
+  const state = ledgerColumnState;
+  if (state && state.ok === true) return true;
+  if (!state || (state.ok === false && Date.now() - state.checkedAt >= LEDGER_COLUMN_RETRY_MS)) startLedgerColumnCheck();
+  let timer;
+  const waited = new Promise(resolve => { timer = setTimeout(() => resolve(false), LEDGER_COLUMN_WAIT_MS); });
+  try {
+    return await Promise.race([ledgerColumnState.ready, waited]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function startLedgerColumnCheck() {
+  const next = { checkedAt: Date.now(), ok: undefined };
+  next.ready = ensureStaffLedgerColumn().then(
+    ok => { next.ok = ok; return ok; },
+    error => {
+      console.error('[staff] ledger_access column unavailable, using client assignments only:', error.message);
+      next.ok = false;
+      return false;
+    }
+  );
+  ledgerColumnState = next;
+  return next.ready;
+}
+
+// The ledger of an organisation in SQL, the same rule as services/ledgers ledgerOf(org): NULL when
+// the org has neither id (such a client shows only to staff with no ledger limit).
+const ORG_LEDGER_SQL = `CASE
+    WHEN o.xero_tenant_id IS NOT NULL AND o.xero_tenant_id <> '' THEN 'xero'
+    WHEN o.freeagent_company_id LIKE 'qbo-%' THEN 'quickbooks'
+    WHEN o.freeagent_company_id LIKE 'zoho-%' THEN 'zoho'
+    WHEN o.freeagent_company_id IS NOT NULL AND o.freeagent_company_id <> '' THEN 'freeagent'
+  END`;
+const STAFF_LEDGER_FILTER_SQL = `(su.ledger_access IS NULL OR FIND_IN_SET(${ORG_LEDGER_SQL}, su.ledger_access) > 0)`;
+
+// Whether a staff member may see this client: assigned to them AND in a ledger they have.
 async function staffHasOrgAccess(staffId, orgId) {
+  if (!(await staffLedgerColumnReady())) {
+    const [rows] = await getPool().query(
+      `SELECT 1 FROM akrio_staff_org_access WHERE staff_id = ? AND org_id = ?`,
+      [staffId, orgId]
+    );
+    return rows.length > 0;
+  }
   const [rows] = await getPool().query(
-    `SELECT 1 FROM akrio_staff_org_access WHERE staff_id = ? AND org_id = ?`,
+    `SELECT 1 FROM akrio_staff_org_access soa
+     JOIN akrio_staff_users su ON su.id = soa.staff_id
+     JOIN akrio_organisations o ON o.id = soa.org_id
+     WHERE soa.staff_id = ? AND soa.org_id = ? AND ${STAFF_LEDGER_FILTER_SQL}`,
     [staffId, orgId]
   );
   return rows.length > 0;
 }
 
+// The clients a staff member may see: assigned to them AND in a ledger they have.
 async function getOrgIdsForStaff(staffId) {
+  if (!(await staffLedgerColumnReady())) return getAssignedOrgIdsForStaff(staffId);
+  const [rows] = await getPool().query(
+    `SELECT soa.org_id FROM akrio_staff_org_access soa
+     JOIN akrio_staff_users su ON su.id = soa.staff_id
+     JOIN akrio_organisations o ON o.id = soa.org_id
+     WHERE soa.staff_id = ? AND ${STAFF_LEDGER_FILTER_SQL}`,
+    [staffId]
+  );
+  return rows.map(row => row.org_id);
+}
+
+// Every client assigned to a staff member, whatever their ledger setting. Only for the admin screens
+// that edit assignments, so saving them never drops a client hidden by the ledger setting.
+async function getAssignedOrgIdsForStaff(staffId) {
   const [rows] = await getPool().query(
     `SELECT org_id FROM akrio_staff_org_access WHERE staff_id = ?`,
     [staffId]
@@ -2637,7 +2734,7 @@ module.exports = {
   createValidationSnapshot, getValidationSnapshots, getActiveValidationRuns,
   getValidationRunForPeriod, getValidationGateAssurances, setValidationGateAssurance,
   getAllStaff, getStaffByMtakpiName, getStaffById, createStaff, createStaffBulk, deactivateStaff, reactivateStaff,
-  touchStaffLastLogin, staffHasOrgAccess, getOrgIdsForStaff, getStaffForOrg,
+  touchStaffLastLogin, staffHasOrgAccess, getOrgIdsForStaff, getAssignedOrgIdsForStaff, staffLedgerColumnReady, getStaffForOrg,
   replaceStaffOrgAccess, toggleStaffOrgAccess,
   updateStaffRole, updateStaffInitials, setStaffCanManageSettings, deleteStaff,
   saveInsightData, getInsightData, getAllInsightData,

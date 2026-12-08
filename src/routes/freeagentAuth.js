@@ -7,22 +7,24 @@ const {
 const {
   upsertFreeAgentToken, upsertFreeAgentOrganisation, getOrganisationByFreeAgentCompanyId,
   markOrganisationDisconnectedByFreeAgentCompany, deleteFreeAgentToken,
-  toggleStaffOrgAccess,
+  toggleStaffOrgAccess, getOrganisationByFreeAgentCompanyId: findFreeAgentOrg, staffHasOrgAccess,
 } = require('../db/queries');
 const { isStaffManager } = require('../services/staffPermissions');
+const { requireStaffLedger } = require('../middleware/ledgerAccess');
+const freeagentLedger = requireStaffLedger('freeagent');
 const { saveOrgCurrency } = require('../db/orgCurrency');
 
 // Stage 1: mirrors src/routes/auth.js's Xero flow exactly (one OAuth grant -> one new Akrio
 // client) rather than FreeAgent's separate Practice Dashboard/company-picker flow — see
 // FREEAGENT_CONNECTION.md for why that flow exists and the plan file for why it's deferred.
 
-router.get('/connect', (req, res) => {
+router.get('/connect', freeagentLedger, (req, res) => {
   const state = crypto.randomBytes(16).toString('hex');
   req.session.freeagentOauthState = state;
   res.redirect(buildConsentUrl(state));
 });
 
-router.get('/callback', async (req, res) => {
+router.get('/callback', freeagentLedger, async (req, res) => {
   try {
     const { code, state } = req.query;
     if (!code || !state || state !== req.session.freeagentOauthState) {
@@ -91,6 +93,17 @@ router.post('/disconnect/:companyId', express.urlencoded({ extended: true }), as
     return res.status(403).send('Invalid form token');
   }
   try {
+    if (!isStaffManager(req.session.staffRole)) {
+      const org = await findFreeAgentOrg(companyId);
+      if (!org || !(await staffHasOrgAccess(req.session.staffId, org.id))) {
+        return res.status(403).send('You do not have access to this client');
+      }
+    }
+  } catch (err) {
+    console.error('FreeAgent disconnect access check error:', err.message);
+    return res.status(500).send('Could not check access to this client. Please try again.');
+  }
+  try {
     await markOrganisationDisconnectedByFreeAgentCompany(companyId);
     await deleteFreeAgentToken(companyId);
     res.redirect('/');
@@ -106,7 +119,7 @@ const escapeHtml = value => String(value == null ? '' : value)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const base = () => (process.env.AKRIO_BASE_PATH || '').replace(/\/$/, '');
 
-router.get('/practice/connect', (req, res) => {
+router.get('/practice/connect', freeagentLedger, (req, res) => {
   if (!practice.isConfigured()) {
     return res.status(503).send('FreeAgent practice access is not set up in Akrio Verify yet: its app keys have not been added. Please ask the developer.');
   }
@@ -132,7 +145,7 @@ function pickerPage(req, practiceName, clients, connected) {
 <p><button type="submit">Add selected clients</button> <a href="${base()}/">Cancel</a></p></form></body>`;
 }
 
-router.get('/practice/callback', async (req, res) => {
+router.get('/practice/callback', freeagentLedger, async (req, res) => {
   try {
     const { code, state } = req.query;
     if (!code || !state || state !== req.session.freeagentPracticeState) {
@@ -158,7 +171,7 @@ router.get('/practice/callback', async (req, res) => {
   }
 });
 
-router.post('/practice/add', express.urlencoded({ extended: true }), async (req, res) => {
+router.post('/practice/add', express.urlencoded({ extended: true }), freeagentLedger, async (req, res) => {
   if (!req.session.csrfToken || req.body.csrf_token !== req.session.csrfToken) {
     return res.status(403).send('Invalid form token');
   }

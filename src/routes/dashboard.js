@@ -3,6 +3,7 @@ const router = express.Router();
 const {
   getAllOrganisations, getOrganisationByTenantId, getSetting, getAllTransactionActivity,
   getPanoramaOrganisations, getOrgIdsForStaff, getStaffForOrg, getAllStaff, getReviewFrom,
+  staffHasOrgAccess,
 } = require('../db/queries');
 const { isStaffManager } = require('../services/staffPermissions');
 const { parseBankLineFilters, sendBankLinesCsv, bankLinesPageData } = require('./bankLinesShared');
@@ -12,7 +13,26 @@ const { getOrgCurrencies } = require('../db/orgCurrency');
 const {
   periodInput, PERIOD_TYPES, resolvePeriod, shouldUseCacheOnlyForReanalysis,
 } = require('../services/periodResolver');
-const { cancelJob, getActiveJobsByOrg, getJob, startJob, subscribe } = require('../services/syncJobs');
+const { cancelJob, getActiveJobsByOrg, getJob, getJobOrgId, startJob, subscribe } = require('../services/syncJobs');
+
+// The clients a staff member may see (assigned to them and in one of their ledgers); null for admins
+// and super admins, who see every client. Every all-clients page and action narrows by this.
+async function visibleOrgIds(req) {
+  if (isStaffManager(req.session.staffRole)) return null;
+  return new Set(await getOrgIdsForStaff(req.session.staffId));
+}
+function onlyVisible(rows, allowed, idOf = row => row.id) {
+  return allowed ? rows.filter(row => allowed.has(idOf(row))) : rows;
+}
+async function canSeeOrg(req, orgId) {
+  return isStaffManager(req.session.staffRole) || staffHasOrgAccess(req.session.staffId, orgId);
+}
+// Sync job routes: a staff member may only follow or cancel a job for a client they can see.
+async function canSeeJob(req, jobId) {
+  if (isStaffManager(req.session.staffRole)) return true;
+  const orgId = await getJobOrgId(jobId);
+  return orgId != null && canSeeOrg(req, orgId);
+}
 
 // Each client's currency for an all-clients page, from one query. Display only, so if it cannot be
 // read every row is shown in GBP, as before, rather than the page failing.
@@ -80,11 +100,7 @@ router.get('/', async (req, res, next) => {
   try {
     const staleBefore = Date.now() - 36 * 60 * 60 * 1000;
     const managesStaff = isStaffManager(req.session.staffRole);
-    let orgs = await getAllOrganisations();
-    if (!managesStaff) {
-      const allowed = new Set(await getOrgIdsForStaff(req.session.staffId));
-      orgs = orgs.filter(o => allowed.has(o.id));
-    }
+    let orgs = onlyVisible(await getAllOrganisations(), await visibleOrgIds(req));
     const activeJobsByOrg = await getActiveJobsByOrg();
     orgs = await Promise.all(orgs.map(async org => ({
       ...org,
@@ -109,7 +125,8 @@ router.get('/', async (req, res, next) => {
 
 router.get('/panorama', async (req, res, next) => {
   try {
-  let orgs = await getPanoramaOrganisations();
+  const allowed = await visibleOrgIds(req);
+  let orgs = onlyVisible(await getPanoramaOrganisations(), allowed);
   const { sort, tag, status, search } = req.query;
   if (tag) orgs = orgs.filter(o => o.tag === tag);
   if (status) orgs = orgs.filter(o => o.connection_status === status);
@@ -138,7 +155,7 @@ router.get('/panorama', async (req, res, next) => {
   const avgScore = orgs.filter(o => o.score != null).length
     ? Math.round(orgs.filter(o => o.score != null).reduce((s, o) => s + o.score, 0) / orgs.filter(o => o.score != null).length)
     : null;
-  const allTags = [...new Set((await getAllOrganisations()).map(o => o.tag).filter(Boolean))];
+  const allTags = [...new Set(onlyVisible(await getAllOrganisations(), allowed).map(o => o.tag).filter(Boolean))];
 
   res.render('panorama', { orgs, totalIssues, totalErrors, otherErrorTotals, totalUnreconciled, avgScore, allTags, query: req.query });
   } catch (error) {
@@ -155,8 +172,12 @@ function verifyAjaxCsrf(req, res, next) {
 
 router.post('/sync/:tenantId', verifyAjaxCsrf, async (req, res) => {
   const { tenantId } = req.params;
-  if (!(await getOrganisationByTenantId(tenantId))) {
+  const org = await getOrganisationByTenantId(tenantId);
+  if (!org) {
     return res.status(404).json({ error: 'Organisation not found' });
+  }
+  if (!(await canSeeOrg(req, org.id))) {
+    return res.status(403).json({ error: 'You do not have access to this client' });
   }
   try {
     // A hand-started sync of one client goes ahead of anything a Sync All still has waiting.
@@ -170,7 +191,8 @@ router.post('/sync/:tenantId', verifyAjaxCsrf, async (req, res) => {
 });
 
 router.post('/sync-all', verifyAjaxCsrf, async (req, res) => {
-  const orgs = (await getAllOrganisations()).filter(o => o.connection_status === 'connected');
+  const orgs = onlyVisible(await getAllOrganisations(), await visibleOrgIds(req))
+    .filter(o => o.connection_status === 'connected');
   const period = requestedPeriod(req.query);
   const results = [];
   for (const org of orgs) {
@@ -189,11 +211,7 @@ router.post('/sync-all', verifyAjaxCsrf, async (req, res) => {
 
 // Staff see bank lines only for clients they have access to; managers see all.
 async function accessibleOrgs(req) {
-  let orgs = (await getAllOrganisations()).filter(o => o.xero_tenant_id);
-  if (!isStaffManager(req.session.staffRole)) {
-    const allowed = new Set(await getOrgIdsForStaff(req.session.staffId));
-    orgs = orgs.filter(o => allowed.has(o.id));
-  }
+  const orgs = onlyVisible((await getAllOrganisations()).filter(o => o.xero_tenant_id), await visibleOrgIds(req));
   return orgs.sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -233,7 +251,7 @@ router.get('/transactions', async (req, res, next) => {
     try { resolvePeriod(input); } catch (error) { return res.status(400).send(error.message); }
   }
   try {
-  let rows = await getAllTransactionActivity(input);
+  let rows = onlyVisible(await getAllTransactionActivity(input), await visibleOrgIds(req), row => row.org_id);
   // Bank (Unprocessed): items waiting on the bank feed, from each client's latest reading of Xero's Bank accounts
   // page. A page view must never fail because the readings cannot be reached.
   try {
@@ -306,7 +324,7 @@ router.get('/transactions', async (req, res, next) => {
 router.get('/sync-jobs/:jobId', async (req, res, next) => {
   try {
     const job = await getJob(req.params.jobId);
-    if (!job) return res.status(404).json({ error: 'Sync job not found or expired' });
+    if (!job || !(await canSeeJob(req, req.params.jobId))) return res.status(404).json({ error: 'Sync job not found or expired' });
     res.json(job);
   } catch (error) {
     next(error);
@@ -315,6 +333,7 @@ router.get('/sync-jobs/:jobId', async (req, res, next) => {
 
 router.post('/sync-jobs/:jobId/cancel', verifyAjaxCsrf, async (req, res, next) => {
   try {
+    if (!(await canSeeJob(req, req.params.jobId))) return res.status(404).json({ error: 'Sync job not found or expired' });
     const job = await cancelJob(req.params.jobId);
     if (!job) return res.status(409).json({ error: 'Only queued jobs can be cancelled safely' });
     res.json(job);
@@ -329,6 +348,16 @@ router.get('/sync-jobs/:jobId/events', async (req, res) => {
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
   });
+  let allowed;
+  try {
+    allowed = await canSeeJob(req, req.params.jobId);
+  } catch (error) {
+    console.error('[sync-jobs] access check failed:', error.message);
+    allowed = false;
+  }
+  if (!allowed) {
+    return res.end(`event: error\ndata: ${JSON.stringify({ error: 'Sync job not found or expired' })}\n\n`);
+  }
   res.flushHeaders();
   // The longest sync step (refreshing a big client's invoice cache, 100+ Xero pages with rate-limit
   // waits) sends no progress for minutes. The load balancer closes any connection idle for 60 s,
@@ -346,7 +375,7 @@ router.get('/sync-jobs/:jobId/events', async (req, res) => {
 
 router.get('/health', async (req, res, next) => {
   try {
-  const orgs = await getAllOrganisations();
+  const orgs = onlyVisible(await getAllOrganisations(), await visibleOrgIds(req));
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),

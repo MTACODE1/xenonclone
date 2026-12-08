@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { getSetting, setSetting, getAllOrganisations, updateOrganisationMeta, getOrganisationByTenantId } = require('../db/queries');
+const { getSetting, setSetting, getAllOrganisations, updateOrganisationMeta, getOrganisationByTenantId, getOrgIdsForStaff, staffHasOrgAccess } = require('../db/queries');
+const { isStaffManager } = require('../services/staffPermissions');
 const { getPool } = require('../db/mysqlPool');
 const multer = require('multer');
 const path = require('path');
@@ -106,7 +107,12 @@ router.get('/', async (req, res, next) => {
     companiesHouseKeySet: !!companiesHouseKey,
   };
 
-  const orgs = await getAllOrganisations();
+  // Staff allowed into Settings see only their own clients here (assigned and in one of their ledgers).
+  let orgs = await getAllOrganisations();
+  if (!isStaffManager(req.session.staffRole)) {
+    const allowed = new Set(await getOrgIdsForStaff(req.session.staffId));
+    orgs = orgs.filter(org => allowed.has(org.id));
+  }
   const allTags = getAllTags();
   // Gather tags in use on orgs but not in allTags list — preserve backward compat
   const orgTagsInUse = [...new Set(orgs.map(o => o.tag).filter(Boolean))];
@@ -195,6 +201,13 @@ router.post('/tags/create', express.urlencoded({ extended: true }), verifyCsrf, 
 router.post('/tags/delete', express.urlencoded({ extended: true }), verifyCsrf, async (req, res, next) => {
   try {
     const name = String(req.body.tag_name || '').trim();
+    // A staff member (with Settings access) cannot remove a tag still used by clients they cannot see.
+    if (!isStaffManager(req.session.staffRole)) {
+      const allowed = new Set(await getOrgIdsForStaff(req.session.staffId));
+      if ((await getAllOrganisations()).some(org => org.tag === name && !allowed.has(org.id))) {
+        return res.status(403).send('This tag is also used by clients you do not have access to, so only an admin can delete it.');
+      }
+    }
     const tags = getAllTags().filter(t => t !== name);
     saveTags(tags);
     // Remove from orgs that have this tag — organisations now lives in MySQL.
@@ -211,6 +224,9 @@ router.post('/tags/assign', express.urlencoded({ extended: true }), verifyCsrf, 
     const { tenant_id, tag_name } = req.body;
     const org = tenant_id ? await getOrganisationByTenantId(tenant_id) : null;
     if (!org) return res.redirect('/settings?tab=tags');
+    if (!isStaffManager(req.session.staffRole) && !(await staffHasOrgAccess(req.session.staffId, org.id))) {
+      return res.status(403).send('You do not have access to this client');
+    }
     // Toggle: if same tag is already set, remove it; otherwise set it
     const newTag = org.tag === tag_name ? null : (tag_name || null);
     await updateOrganisationMeta(tenant_id, { client_ref: org.client_ref, tag: newTag });

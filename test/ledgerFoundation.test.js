@@ -487,9 +487,9 @@ let server;
 test.before(async () => {
   const app = express();
   app.use((req, res, next) => { req.session = session; res.locals.basePath = ''; next(); });
-  app.use('/auth/quickbooks', createLedgerAuthRouter('quickbooks', { providerModule: authFakes.quickbooks }));
-  app.use('/auth/zoho', createLedgerAuthRouter('zoho', { providerModule: authFakes.zoho }));
-  app.use('/auth/unset', createLedgerAuthRouter('quickbooks', { providerModule: { isConfigured: () => false } }));
+  app.use('/auth/quickbooks', createLedgerAuthRouter('quickbooks', { providerModule: authFakes.quickbooks , getStaffById: async () => null }));
+  app.use('/auth/zoho', createLedgerAuthRouter('zoho', { providerModule: authFakes.zoho , getStaffById: async () => null }));
+  app.use('/auth/unset', createLedgerAuthRouter('quickbooks', { providerModule: { isConfigured: () => false } , getStaffById: async () => null }));
   server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;

@@ -2,11 +2,12 @@ const express = require('express');
 const router = express.Router();
 const {
   getAllStaff, getStaffById, createStaff, createStaffBulk, deactivateStaff, reactivateStaff,
-  getOrgIdsForStaff, replaceStaffOrgAccess, getAllOrganisations,
+  getAssignedOrgIdsForStaff, replaceStaffOrgAccess, getAllOrganisations,
   updateStaffRole, updateStaffInitials, setStaffCanManageSettings, deleteStaff,
 } = require('../db/queries');
 const { findMtakpiStaffByName, listMtakpiStaffNames } = require('../services/mtakpiAuth');
-const { canAssignRole, canManageAccountAtRole, assignableRoles } = require('../services/staffPermissions');
+const { canAssignRole, canManageAccountAtRole, assignableRoles, parseLedgerAccess } = require('../services/staffPermissions');
+const { ledgerOf, ledgerLabel } = require('../services/ledgers');
 
 function verifyCsrf(req, res, next) {
   const supplied = req.body?.csrf_token || req.get('x-csrf-token');
@@ -52,7 +53,8 @@ router.get('/', async (req, res, next) => {
     const allStaff = await getAllStaff();
     const staff = await Promise.all(allStaff.map(async s => ({
       ...s,
-      orgCount: (await getOrgIdsForStaff(s.id)).length,
+      orgCount: (await getAssignedOrgIdsForStaff(s.id)).length,
+      ledgers: parseLedgerAccess(s.ledger_access),
       canManage: s.id !== req.session.staffId && canManageAccountAtRole(myRole, s.role),
       canChangeRole: canAssignRole(myRole, s.role) && s.id !== req.session.staffId,
     })));
@@ -211,9 +213,19 @@ router.get('/:id/edit', async (req, res, next) => {
     if (!canManageAccountAtRole(req.session.staffRole, staff.role)) {
       return res.status(403).send('You do not have permission to view this account');
     }
-    const assignedIds = new Set(await getOrgIdsForStaff(staff.id));
-    const orgs = (await getAllOrganisations()).map(org => ({ ...org, assigned: assignedIds.has(org.id) }));
-    res.render('staffEdit', { staff, orgs, currentPage: 'staff' });
+    // Every assignment, including clients hidden by the ledger setting, so saving keeps them.
+    const assignedIds = new Set(await getAssignedOrgIdsForStaff(staff.id));
+    const ledgers = parseLedgerAccess(staff.ledger_access);
+    const orgs = (await getAllOrganisations()).map(org => {
+      const ledger = ledgerOf(org);
+      return {
+        ...org,
+        assigned: assignedIds.has(org.id),
+        ledgerLabel: ledger ? ledgerLabel(ledger) : '',
+        hiddenByLedger: staff.role === 'staff' && ledgers !== null && !ledgers.includes(ledger),
+      };
+    });
+    res.render('staffEdit', { staff, orgs, ledgers, currentPage: 'staff' });
   } catch (error) {
     next(error);
   }

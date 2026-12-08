@@ -83,6 +83,10 @@ CREATE TABLE IF NOT EXISTS akrio_staff_users (
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   last_login_at DATETIME,
+  -- Ledgers this staff member sees clients in, set on MTA KPI's Manage Staff Members page: NULL = no
+  -- limit, else a comma list of xero,freeagent,quickbooks,zoho. Added Dec 2026; both apps add it if missing:
+  --   ALTER TABLE akrio_staff_users ADD COLUMN ledger_access VARCHAR(64) NULL;
+  ledger_access VARCHAR(64) NULL,
   UNIQUE KEY uq_staff_users_mtakpi_name (mtakpi_staff_name),
   CONSTRAINT chk_staff_users_role CHECK (role IN ('super_admin', 'admin', 'staff'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

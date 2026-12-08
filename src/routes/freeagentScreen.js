@@ -6,7 +6,7 @@
 // anything else the page says. A client's documents go to the entity cache a FreeAgent API sync would fill, and the
 // usual FreeAgent checks then run on them (freeagentSync.js, which never calls FreeAgent for these clients).
 const express = require('express');
-const { isStaffManager } = require('../services/staffPermissions');
+const { isStaffManager, staffAllowsLedger } = require('../services/staffPermissions');
 const { ReadingError } = require('../services/bankScreenReading');
 const { validateFreeAgentReading, validateClientsToAdd, STALE_AFTER_DAYS } = require('../services/freeagentScreenReading');
 const { SCREEN_PREFIX } = require('../services/freeagentSync');
@@ -24,7 +24,7 @@ function createFreeAgentScreenRouter(deps) {
     getOrganisationByTenantId, getOrganisationByFreeAgentCompanyId, upsertFreeAgentOrganisation,
     staffHasOrgAccess, toggleStaffOrgAccess, mergeEntityCacheAsync, drainCacheSaves,
     rememberScreenClient, getScreenClients, getScreenClientOrgs, getScreenClient, setClientHost, saveScreenRead, getLatestScreenRead,
-    startChecks, defaultPracticeHost, updateOrganisationAccountingSettings,
+    startChecks, defaultPracticeHost, updateOrganisationAccountingSettings, getStaffById,
   } = deps;
   const router = express.Router();
   const canAccess = async (req, orgId) =>
@@ -48,6 +48,11 @@ function createFreeAgentScreenRouter(deps) {
   // Adds the clients a staff member picked from the practice's list (read by the extension from the dashboard).
   router.post('/clients', express.json({ limit: '200kb' }), verifyAjaxCsrf, async (req, res, next) => {
     try {
+      // A staff member whose ledgers leave out FreeAgent cannot add FreeAgent clients: they would not see them.
+      if (!isStaffManager(req.session.staffRole) && getStaffById
+        && !staffAllowsLedger(await getStaffById(req.session.staffId), 'freeagent')) {
+        return res.status(403).json({ error: 'FreeAgent is not one of your ledgers. Ask an admin to add it in MTA KPI, Manage Staff Members.' });
+      }
       const { practiceHost, clients } = validateClientsToAdd(req.body);
       const added = [];
       for (const client of clients) {

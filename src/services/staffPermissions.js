@@ -40,6 +40,27 @@ function assignableRoles(actingRole) {
   return [];
 }
 
+// Which accounting systems ("ledgers") a staff member may see clients in. Set per staff member on
+// MTA KPI's Manage Staff Members page and stored in akrio_staff_users.ledger_access as a comma list
+// such as "xero,freeagent". NULL means no ledger limit (every assigned client shows, as before this
+// setting existed). The ledger only narrows the per-client assignments: a staff member sees a client
+// when it is assigned to them AND its ledger is ticked. Admins and super admins are never limited.
+const LEDGER_KEYS = ['xero', 'freeagent', 'quickbooks', 'zoho'];
+
+// null = no limit; otherwise the known keys, in LEDGER_KEYS order (unknown words are ignored).
+function parseLedgerAccess(value) {
+  if (value == null) return null;
+  const words = String(value).split(',').map(word => word.trim().toLowerCase());
+  return LEDGER_KEYS.filter(key => words.includes(key));
+}
+
+// Whether a staff row's ledger setting lets them work with clients in this ledger.
+function staffAllowsLedger(staff, ledgerKey) {
+  const allowed = parseLedgerAccess(staff?.ledger_access);
+  return allowed === null || allowed.includes(ledgerKey);
+}
+
 module.exports = {
   ROLE_RANK, isStaffManager, canAssignRole, canManageAccountAtRole, canAccessSettings, assignableRoles,
+  LEDGER_KEYS, parseLedgerAccess, staffAllowsLedger,
 };

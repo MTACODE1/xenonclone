@@ -13,11 +13,14 @@ const {
   markOrganisationDisconnectedByFreeAgentCompany, toggleStaffOrgAccess, staffHasOrgAccess,
 } = require('../db/queries');
 const { isStaffManager } = require('../services/staffPermissions');
+const { requireStaffLedger } = require('../middleware/ledgerAccess');
 
 const escapeHtml = value => String(value == null ? '' : value)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function createLedgerAuthRouter(key, { providerModule = null } = {}) {
+function createLedgerAuthRouter(key, { providerModule = null, getStaffById = undefined } = {}) {
+  // A staff member whose ledgers leave this one out cannot sign in to it or add its companies.
+  const ledgerAllowed = requireStaffLedger(key, getStaffById ? { getStaffById } : undefined);
   const router = express.Router();
   const label = ledgers.ledgerLabel(key);
   const provider = () => providerModule || ledgers.provider(key);
@@ -55,7 +58,7 @@ function createLedgerAuthRouter(key, { providerModule = null } = {}) {
     return null;
   }
 
-  router.get('/connect', (req, res) => {
+  router.get('/connect', ledgerAllowed, (req, res) => {
     if (!provider().isConfigured()) {
       return res.status(503).send(`${escapeHtml(label)} is not set up in Akrio Verify yet: its app keys have not been added. Please ask the developer.`);
     }
@@ -64,7 +67,7 @@ function createLedgerAuthRouter(key, { providerModule = null } = {}) {
     res.redirect(provider().buildConsentUrl(state));
   });
 
-  router.get('/callback', async (req, res) => {
+  router.get('/callback', ledgerAllowed, async (req, res) => {
     try {
       const { state, error } = req.query;
       if (error) return res.status(400).send(`${escapeHtml(label)} sign-in was cancelled or refused (${escapeHtml(error)}).`);
@@ -88,7 +91,7 @@ function createLedgerAuthRouter(key, { providerModule = null } = {}) {
     }
   });
 
-  router.get('/choose', (req, res) => {
+  router.get('/choose', ledgerAllowed, (req, res) => {
     const pending = pendingOrNull(req);
     if (!pending) {
       return res.status(400).send(`The ${escapeHtml(label)} sign-in has expired. Please connect again.`);
@@ -111,7 +114,7 @@ function createLedgerAuthRouter(key, { providerModule = null } = {}) {
       </form></body></html>`);
   });
 
-  router.post('/choose', express.urlencoded({ extended: true }), async (req, res) => {
+  router.post('/choose', express.urlencoded({ extended: true }), ledgerAllowed, async (req, res) => {
     if (!req.session.csrfToken || req.body.csrf_token !== req.session.csrfToken) {
       return res.status(403).send('Invalid form token');
     }
