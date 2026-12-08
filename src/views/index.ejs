@@ -62,9 +62,36 @@
             <span class="chip" style="background: <%= tagColor(tag) %>1a; color: <%= tagColor(tag) %>;"><%= tag %></span>
           </label>
         <% }) %>
+        <% if (allTags.length) { %>
+          <label class="popover-checkbox-row">
+            <input type="checkbox" class="tagFilterCheckbox" value="">
+            <span class="chip">No tag</span>
+          </label>
+        <% } %>
         <% if (!allTags.length) { %><p class="text-muted" style="font-size:0.75rem; padding:8px;">No tags yet</p><% } %>
       </div>
     </div>
+    <%_ const filterStaff = new Map(); orgs.forEach(o => (o.accessBadges || []).forEach(st => { if (!filterStaff.has(st.id)) filterStaff.set(st.id, st.name); })); _%>
+    <%_ const filterLedgers = [['xero', 'Xero'], ['zoho', 'Zoho Books'], ['freeagent', 'FreeAgent'], ['quickbooks', 'QuickBooks']].filter(([key]) => orgs.some(o => ledgerOf(o) === key)); _%>
+    <select id="scoreFilter" class="form-select" title="Show clients by health score">
+      <option value="">All health scores</option>
+      <option value="90-101">90% to 100%</option>
+      <option value="80-90">80% to 89%</option>
+      <option value="70-80">70% to 79%</option>
+      <option value="60-70">60% to 69%</option>
+      <option value="50-60">50% to 59%</option>
+      <option value="0-50">Below 50%</option>
+      <option value="none">Not synced</option>
+    </select>
+    <select id="ledgerFilter" class="form-select" title="Show clients by connection">
+      <option value="">All connections</option>
+      <% filterLedgers.forEach(([key, label]) => { %><option value="<%= key %>"><%= label %></option><% }) %>
+    </select>
+    <select id="staffFilter" class="form-select" title="Show clients by team member access">
+      <option value="">All team members</option>
+      <% [...filterStaff.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]))).forEach(([id, name]) => { %><option value="<%= id %>"><%= name %></option><% }) %>
+      <option value="none">No team member</option>
+    </select>
     <select id="statusFilter" class="form-select">
       <option value="">All Statuses</option>
       <option value="connected">Connected</option>
@@ -125,7 +152,7 @@
           <% const orgIdentifier = org.xero_tenant_id || org.freeagent_company_id; %>
           <% const ledger = ledgerOf(org); const isConnected = org.connection_status === 'connected'; %>
           <% const authPath = ledger === 'xero' ? '' : '/' + ledger; const authId = ledger === 'quickbooks' || ledger === 'zoho' ? externalIdOf(orgIdentifier) : orgIdentifier; %>
-          <tr class="client-row" data-name="<%= org.name.toLowerCase() %>" data-tag="<%= org.tag || '' %>" data-status="<%= org.connection_status %>" data-score="<%= org.score != null ? org.score : '' %>">
+          <tr class="client-row" data-name="<%= org.name.toLowerCase() %>" data-tag="<%= org.tag || '' %>" data-status="<%= org.connection_status %>" data-score="<%= org.score != null ? org.score : '' %>" data-ledger="<%= ledger || '' %>" data-staff="|<%= (org.accessBadges || []).map(st => st.id).join('|') %>|">
             <td class="text-muted"><%= org.client_ref || '—' %></td>
             <td class="font-medium">
               <a href="<%= basePath %>/client/<%= orgIdentifier %>"><%= org.name %></a>
@@ -243,6 +270,26 @@
 const searchEl = document.getElementById('search');
 const statusEl = document.getElementById('statusFilter');
 const tagCheckboxes = document.querySelectorAll('.tagFilterCheckbox');
+const scoreFilterEl = document.getElementById('scoreFilter');
+const ledgerFilterEl = document.getElementById('ledgerFilter');
+const staffFilterEl = document.getElementById('staffFilter');
+
+function matchesScoreBand(row) {
+  const band = scoreFilterEl.value;
+  if (!band) return true;
+  const score = row.dataset.score === '' ? null : Number(row.dataset.score);
+  if (band === 'none') return score === null;
+  if (score === null) return false;
+  const [low, high] = band.split('-').map(Number);
+  return score >= low && score < high;
+}
+
+function matchesStaff(row) {
+  const who = staffFilterEl.value;
+  if (!who) return true;
+  const staff = row.dataset.staff || '||';
+  return who === 'none' ? staff === '||' : staff.includes('|' + who + '|');
+}
 
 function selectedTags() {
   return new Set(Array.from(tagCheckboxes).filter(cb => cb.checked).map(cb => cb.value));
@@ -269,6 +316,9 @@ function filterTable() {
     const visible = (!search || name.includes(search)) &&
                     (tags.size === 0 || tags.has(rowTag)) &&
                     (!status || rowStatus === status) &&
+                    (!ledgerFilterEl.value || row.dataset.ledger === ledgerFilterEl.value) &&
+                    matchesScoreBand(row) &&
+                    matchesStaff(row) &&
                     matchesQuickView(row);
     row.style.display = visible ? '' : 'none';
   });
@@ -301,6 +351,7 @@ document.getElementById('quickViews').addEventListener('click', event => {
 
 searchEl.addEventListener('input', filterTable);
 statusEl.addEventListener('change', filterTable);
+[scoreFilterEl, ledgerFilterEl, staffFilterEl].forEach(el => el.addEventListener('change', filterTable));
 tagCheckboxes.forEach(cb => cb.addEventListener('change', filterTable));
 
 // ---- Team access picker: search, tick several people, save once ----
