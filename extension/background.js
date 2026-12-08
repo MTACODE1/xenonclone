@@ -524,25 +524,49 @@ async function dailyState() {
 async function setDailyState(state) {
   try { await chrome.storage.local.set({ freeagentDaily: state }); } catch (error) { /* the next run still happens */ }
 }
-async function runDaily({ catchUp = false } = {}) {
+// Verify not reachable when the run starts (seen 8 Dec 2026: the Mac woke at 09:19 and the page opened before the
+// network was back, which was then wrongly reported as "signed out"): try again every 10 minutes, up to 6 times.
+const DAILY_RETRY_ALARM = 'freeagent-daily-retry';
+const DAILY_RETRY_MINUTES = 10;
+const DAILY_RETRIES = 6;
+async function retryDailyLater(tabId, attempt) {
+  const state = await dailyState();
+  if (attempt >= DAILY_RETRIES) {
+    return finishDaily(tabId, fail('verify_unreachable', 'Daily FreeAgent read: Akrio Verify could not be reached this morning (no connection?). Run "Read all FreeAgent clients" when it opens.'));
+  }
+  await setDailyState({ ...state, tabId: null, retries: attempt + 1 });
+  chrome.tabs.remove(tabId).catch(() => {});
+  try { await chrome.alarms.create(DAILY_RETRY_ALARM, { delayInMinutes: DAILY_RETRY_MINUTES }); } catch (error) { /* tomorrow's run still happens */ }
+  await recordStatus(fail('retrying', 'Daily FreeAgent read: Akrio Verify could not be reached (no connection yet?). Trying again in '
+    + DAILY_RETRY_MINUTES + ' minutes (' + (attempt + 1) + ' of ' + DAILY_RETRIES + ').'), 'freeagent');
+}
+async function runDaily({ catchUp = false, retry = false } = {}) {
   if (!(await hasFreeAgentAccess())) return;
   const state = await dailyState();
   const now = Date.now();
   const fa = self.AkrioFreeAgentParser;
   if (catchUp && !fa.dailyRunDue(now, state.lastDay, DAILY_HOUR)) return;
+  const attempt = retry ? (state.retries || 0) : 0;
   if (state.tabId != null && now - (state.startedAt || 0) < DAILY_LIMIT_MS) {
     try { await chrome.tabs.get(state.tabId); return; } catch (error) { /* that tab is gone: start again */ }
   }
   const tab = await chrome.tabs.create({ url: DAILY_PAGE, active: false });
-  await setDailyState({ lastDay: fa.localDay(now), tabId: tab.id, startedAt: now });
+  await setDailyState({ lastDay: fa.localDay(now), tabId: tab.id, startedAt: now, retries: attempt });
   try {
     await waitForLoad(tab.id);
     const landed = new URL((await chrome.tabs.get(tab.id)).url || 'about:blank');
-    if (/\/login\/?$/.test(landed.pathname) || !landed.href.startsWith(ALLOWED_SENDERS[0])) {
+    const onVerify = landed.href.startsWith(ALLOWED_SENDERS[0]);
+    // Only Verify's own sign-in page means signed out. Anything else (Chrome's "no internet" page, a blank tab) is
+    // Verify not reachable yet: try again shortly rather than give up for the day.
+    if (onVerify && /\/login\/?$/.test(landed.pathname)) {
       await finishDaily(tab.id, fail('verify_signed_out', 'Daily FreeAgent read: Akrio Verify is signed out in this browser. Sign in and run "Read all FreeAgent clients".'));
+    } else if (!onVerify) {
+      await retryDailyLater(tab.id, attempt);
+      return;
     }
   } catch (error) {
-    await finishDaily(tab.id, fail('timeout', 'Daily FreeAgent read: Akrio Verify did not open.'));
+    await retryDailyLater(tab.id, attempt);
+    return;
   }
   setTimeout(async () => {
     const latest = await dailyState();
@@ -557,7 +581,10 @@ async function finishDaily(tabId, result) {
 }
 chrome.runtime.onInstalled.addListener(() => { scheduleDaily(); });
 chrome.runtime.onStartup.addListener(() => { scheduleDaily(); runDaily({ catchUp: true }).catch(() => {}); });
-if (chrome.alarms) chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === DAILY_ALARM) runDaily().catch(() => {}); });
+if (chrome.alarms) chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === DAILY_ALARM) runDaily().catch(() => {});
+  if (alarm.name === DAILY_RETRY_ALARM) runDaily({ retry: true }).catch(() => {});
+});
 
 // One read can never hold up the ones after it. Chrome may pause a background tab (for example while the
 // computer is busy or the window is hidden), and then the page script never finishes; without a deadline
