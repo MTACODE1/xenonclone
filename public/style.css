@@ -1730,3 +1730,24 @@ a.provider-btn:hover { color: #fff; }
 a.btn-primary:hover:not(:disabled) { background: #2f55c9; box-shadow: 0 2px 8px rgba(47, 85, 201, 0.4); }
 a.btn-outlined:hover { color: var(--primary-dark); }
 a.btn:focus-visible { outline: 2px solid var(--primary-dark); outline-offset: 2px; }
+
+/* Dashboard bank-feed panels: heading, "i" and buttons on one line; the explanation opens in a dialog. */
+.panel-line { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.panel-line-title { font-weight: 700; font-size: 0.95rem; color: #2A3547; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-line-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex: 0 0 auto; }
+.panel-line-actions .btn { white-space: nowrap; }
+.info-button {
+  width: 20px; height: 20px; border-radius: 50%; border: 1px solid #C9D8FF; background: #F3F7FF; color: #5D87FF;
+  font: italic 700 0.72rem/18px Georgia, serif; padding: 0; cursor: pointer; flex: 0 0 auto; text-align: center;
+}
+.info-button:hover, .info-button:focus-visible { background: #5D87FF; color: #fff; border-color: #5D87FF; }
+.info-dialog { margin: auto; border: none; border-radius: 12px; padding: 0; width: min(460px, calc(100vw - 32px)); box-shadow: 0 12px 40px rgba(16, 24, 40, 0.2); }
+.info-dialog::backdrop { background: rgba(16, 24, 40, 0.35); }
+.info-dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid #E5EAF2; }
+.info-dialog-head h5 { margin: 0; font-size: 0.95rem; color: #2A3547; }
+.info-dialog-close { border: none; background: none; font-size: 1.3rem; line-height: 1; color: #7C8FAC; cursor: pointer; padding: 0 4px; }
+.info-dialog-body { padding: 14px 18px 18px; font-size: 0.82rem; color: #2A3547; line-height: 1.5; }
+.info-dialog-body p { margin: 0 0 8px; }
+.info-dialog-body p:last-child { margin-bottom: 0; }
+.quick-views { padding-top: 12px; align-items: center; }
+.quick-view-extension { margin-left: 4px; display: flex; gap: 6px; align-items: center; }

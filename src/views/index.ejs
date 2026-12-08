@@ -110,21 +110,25 @@
     <button type="button" class="quick-view" data-view="unsynced">Not synced <span><%= notSyncedCount %></span></button>
   </div>
 
+  <%_ /* The three bank-feed panels sit side by side; on narrow screens they stack. */ _%>
+  <script src="<%= basePath %>/infoDialog.js?v=1" defer></script>
+  <div class="bank-panels" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; align-items: stretch; margin: 12px 0;">
   <div data-bank-screen-all data-base-path="<%= basePath %>" data-csrf="<%= csrfToken %>" data-store-url="<%= extensionStoreUrl %>"
-       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 12px 0;"></div>
-  <script src="<%= basePath %>/bankScreen.js?v=16" defer></script>
+       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 0; min-width: 0;"></div>
+  <script src="<%= basePath %>/bankScreen.js?v=17" defer></script>
   <%_ /* Zoho Books panel only when this staff member has a Zoho Books client, so the page is unchanged (byte for byte) for everyone else. */ _%>
   <%_ if (orgs.some(o => !o.xero_tenant_id && /^zoho-\d{5,20}$/.test(String(o.freeagent_company_id || '')))) { _%>
   <div data-zoho-bank-screen-all data-base-path="<%= basePath %>" data-csrf="<%= csrfToken %>"
-       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 12px 0;"></div>
-  <script src="<%= basePath %>/zohoBankScreen.js?v=1" defer></script>
+       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 0; min-width: 0;"></div>
+  <script src="<%= basePath %>/zohoBankScreen.js?v=3" defer></script>
   <%_ } _%>
   <%_ /* FreeAgent (practice login) panel only when this staff member has such a client, so the page is otherwise unchanged. */ _%>
   <%_ if (orgs.some(o => !o.xero_tenant_id && /^fas-\d{1,12}$/.test(String(o.freeagent_company_id || '')))) { _%>
   <div data-fa-all data-base-path="<%= basePath %>" data-csrf="<%= csrfToken %>"
-       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 12px 0;"></div>
-  <script src="<%= basePath %>/freeagentScreen.js?v=3" defer></script>
+       style="border: 1px solid #E5EAF2; border-radius: 12px; background: #fff; padding: 14px 16px; margin: 0; min-width: 0;"></div>
+  <script src="<%= basePath %>/freeagentScreen.js?v=4" defer></script>
   <%_ } _%>
+  </div>
 
   <div class="table-wrap">
     <table class="data-table" id="clientTable">

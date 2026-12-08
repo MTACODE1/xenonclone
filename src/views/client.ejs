@@ -482,7 +482,7 @@ const isZohoPage = /^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || '')
       </div>
       <div class="card-body" data-bank-screen-body style="padding: 16px;">Loading…</div>
     </div>
-    <script src="<%= basePath %>/bankScreen.js?v=16" defer></script>
+    <script src="<%= basePath %>/bankScreen.js?v=17" defer></script>
     <% } else if (/^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || ''))) { %>
     <%# Zoho Books clients: the same extension reads Zoho Books' Banking page instead (public/zohoBankScreen.js). %>
     <div class="card" id="zoho-bank-screen" style="margin-top: 24px;" data-zoho-bank-screen-card
@@ -501,7 +501,7 @@ const isZohoPage = /^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || '')
       </div>
       <div class="card-body" data-zoho-bank-screen-body style="padding: 16px;">Loading…</div>
     </div>
-    <script src="<%= basePath %>/zohoBankScreen.js?v=2" defer></script>
+    <script src="<%= basePath %>/zohoBankScreen.js?v=3" defer></script>
     <% } else if (/^fas-\d{1,12}$/.test(String(org.freeagent_company_id || ''))) { %>
     <%# FreeAgent clients added through the practice login: the extension reads their FreeAgent lists (public/freeagentScreen.js). %>
     <div class="card" id="freeagent-screen" style="margin-top: 24px;" data-fa-card
@@ -520,7 +520,7 @@ const isZohoPage = /^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || '')
       </div>
       <div class="card-body" data-fa-body style="padding: 16px;">Loading…</div>
     </div>
-    <script src="<%= basePath %>/freeagentScreen.js?v=3" defer></script>
+    <script src="<%= basePath %>/freeagentScreen.js?v=4" defer></script>
     <% } %>
 
     <%# Zoho Books clients: hidden. Their bank checks compare Zoho's own bank-feed balance and uncategorised lines (from Zoho's API or the Banking page reading above), never an imported statement or a typed closing balance, and a UAE company has no public filed-accounts register (the UAE Tax Registration card below covers it). %><% if (!isZohoPage) { %><div class="card" id="statement-evidence" style="margin-top: 24px;">

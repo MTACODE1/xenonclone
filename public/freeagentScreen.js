@@ -265,14 +265,20 @@
   function setupAll(root) {
     const base = root.dataset.basePath || '';
     const csrf = root.dataset.csrf || '';
-    root.appendChild(el('div', 'FreeAgent clients (read through the practice login)', 'font-weight:700;margin-bottom:4px;'));
-    const status = el('div', 'Loading…', 'font-size:0.8rem;color:#5A6A85;');
-    root.appendChild(status);
-    const button = el('button', 'Read all FreeAgent clients', 'margin-top:8px;');
+    // Heading, "i" and buttons on one line; the client count and explanation open in a dialog from the "i".
+    const line = el('div'); line.className = 'panel-line';
+    const heading = el('span', 'FreeAgent clients'); heading.className = 'panel-line-title'; heading.title = 'FreeAgent clients (read through the practice login)'; line.appendChild(heading);
+    const status = el('div', 'Loading…');
+    const about = 'Reads every FreeAgent client through the practice login, one at a time. Stay logged in to FreeAgent with the practice login and keep this tab open while it runs.';
+    const addLink = () => { const add = el('a', 'Add FreeAgent clients'); add.href = base + '/freeagent-clients'; add.className = 'btn btn-outlined btn-sm'; return add; };
+    if (window.AkrioInfo) line.appendChild(window.AkrioInfo.button('FreeAgent clients (read through the practice login)', () => [status.textContent, about, addLink()]));
+    else { heading.title = about; line.appendChild(addLink()); }
+    const actions = el('div'); actions.className = 'panel-line-actions';
+    const button = el('button', 'Read all clients'); button.title = 'Read all FreeAgent clients';
     button.className = 'btn btn-primary btn-sm'; button.type = 'button';
-    const add = el('a', 'Add FreeAgent clients', 'margin-left:12px;font-size:0.8rem;'); add.href = base + '/freeagent-clients';
+    actions.appendChild(button); line.appendChild(actions);
     const log = el('div', null, 'margin-top:8px;font-size:0.8rem;');
-    root.appendChild(button); root.appendChild(add); root.appendChild(log);
+    root.appendChild(line); root.appendChild(log);
     let organisations = [];
     let staleDays = 7;
     // The extension's daily run opens this page with ?freeagent-auto=1: the run starts by itself and its result is

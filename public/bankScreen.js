@@ -594,6 +594,32 @@
     buttons.appendChild(reload); box.appendChild(buttons);
     return box;
   }
+  // The compact form of installBanner for the dashboard's row of views: "Add the Akrio Verify extension" plus an "i"
+  // with the steps and an "I have added it" button that reloads the page.
+  function installButton(storeUrl) {
+    const box = el('span'); box.className = 'quick-view-extension';
+    const steps = storeUrl
+      ? 'Bank feeds are read from Xero by a small browser extension, and it is not in this browser yet. Click "Add the Akrio Verify extension", then "Add to Chrome" on the page that opens, and come back here.'
+      : 'Bank feeds are read from Xero by a small browser extension, and it is not in this browser yet. Ask your Akrio Verify administrator to install it for you.';
+    let add;
+    if (storeUrl) {
+      add = el('a', 'Add the Akrio Verify extension'); add.href = storeUrl; add.target = '_blank'; add.rel = 'noopener';
+    } else {
+      add = el('button', 'Add the Akrio Verify extension'); add.type = 'button';
+      add.addEventListener('click', () => window.AkrioInfo.open('Add the Akrio Verify extension', steps));
+    }
+    add.className = 'btn btn-primary btn-sm';
+    add.style.cssText = 'border-radius:999px;padding:4px 14px;font-size:0.78rem;';
+    box.appendChild(add);
+    box.appendChild(window.AkrioInfo.button('Add the Akrio Verify extension', () => {
+      const reload = el('button', 'I have added it'); reload.type = 'button'; reload.className = 'btn btn-outlined btn-sm';
+      reload.title = 'Reloads this page so it can find the extension';
+      reload.addEventListener('click', () => window.location.reload());
+      return [steps, reload];
+    }));
+    return box;
+  }
+
   // Chrome Web Store addresses only; anything else is ignored.
   const storeUrlOf = node => (/^https:\/\/chromewebstore\.google\.com\/detail\//.test(node.dataset.storeUrl || '') ? node.dataset.storeUrl : '');
 
@@ -613,15 +639,17 @@
     };
     const show = (node, visible) => { node.style.display = visible ? '' : 'none'; };
 
-    const head = el('div', null, 'display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;');
-    const titles = el('div', null, 'flex:1 1 320px;');
-    titles.appendChild(el('div', 'Bank feeds from Xero', 'font-weight:700;font-size:0.95rem;color:#2A3547;'));
-    titles.appendChild(el('div', 'Reads items to reconcile, bank balances and feed status for every client through the browser extension, then the date of every unreconciled line (so Client Panorama can count them per period). Stay signed in to Xero and keep this tab open while it runs.', 'font-size:0.75rem;color:#7C8FAC;margin-top:2px;'));
-    const actions = el('div', null, 'display:flex;gap:8px;align-items:center;');
+    // Heading, "i" and buttons on one line; the explanation opens in a dialog from the "i".
+    const head = el('div'); head.className = 'panel-line';
+    const panelInfo = 'Reads items to reconcile, bank balances and feed status for every client through the browser extension, then the date of every unreconciled line (so Client Panorama can count them per period). Stay signed in to Xero and keep this tab open while it runs.';
+    const heading = el('span', 'Xero bank feeds'); heading.title = 'Bank feeds from Xero'; heading.className = 'panel-line-title'; head.appendChild(heading);
+    if (window.AkrioInfo) head.appendChild(window.AkrioInfo.button('Bank feeds from Xero', panelInfo));
+    else heading.title = panelInfo;
+    const actions = el('div'); actions.className = 'panel-line-actions';
     const start = el('button', 'Update all clients'); start.type = 'button'; start.className = 'btn btn-primary btn-sm';
     const stop = el('button', 'Stop'); stop.type = 'button'; stop.className = 'btn btn-outlined btn-sm'; show(stop, false);
     actions.appendChild(stop); actions.appendChild(start);
-    head.appendChild(titles); head.appendChild(actions); panel.appendChild(head);
+    head.appendChild(actions); panel.appendChild(head);
 
     const running = el('div', null, 'margin-top:12px;'); show(running, false);
     const runningLine = el('div', null, 'display:flex;justify-content:space-between;gap:12px;font-size:0.78rem;color:#5A6A85;margin-bottom:6px;');
@@ -640,7 +668,13 @@
     failBox.appendChild(failTitle); failBox.appendChild(failList); panel.appendChild(failBox);
 
     const setFill = percent => { fill.style.width = percent + '%'; track.setAttribute('aria-valuenow', String(percent)); };
-    extensionInstalled().then(installed => { if (!installed) panel.insertBefore(installBanner(storeUrlOf(panel)), head); });
+    extensionInstalled().then(installed => {
+      if (installed) return;
+      // Beside the "Not synced" view on the dashboard: a short button, with the steps behind its "i".
+      const views = document.getElementById('quickViews');
+      if (!views || !window.AkrioInfo) { panel.insertBefore(installBanner(storeUrlOf(panel)), head); return; }
+      views.appendChild(installButton(storeUrlOf(panel)));
+    });
     let stopRequested = false;
     stop.addEventListener('click', () => { stopRequested = true; stop.disabled = true; stop.textContent = 'Stopping…'; });
 

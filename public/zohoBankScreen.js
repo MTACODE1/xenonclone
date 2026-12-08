@@ -420,15 +420,17 @@
       verify_starting: ['Akrio Verify is starting up', 'Start again in a minute. Clients already read are kept.'],
     };
     const show = (node, visible) => { node.style.display = visible ? '' : 'none'; };
-    const head = el('div', null, 'display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;');
-    const titles = el('div', null, 'flex:1 1 320px;');
-    titles.appendChild(el('div', 'Bank feeds from Zoho Books', 'font-weight:700;font-size:0.95rem;color:#2A3547;'));
-    titles.appendChild(el('div', 'Reads uncategorised transactions and bank balances from the Banking page of every Zoho Books client through the browser extension. Stay signed in to Zoho Books and keep this tab open while it runs.', 'font-size:0.75rem;color:#7C8FAC;margin-top:2px;'));
-    const actions = el('div', null, 'display:flex;gap:8px;align-items:center;');
-    const start = el('button', 'Update all Zoho clients'); start.type = 'button'; start.className = 'btn btn-primary btn-sm';
+    // Heading, "i" and buttons on one line; the explanation opens in a dialog from the "i".
+    const head = el('div'); head.className = 'panel-line';
+    const panelInfo = 'Reads uncategorised transactions and bank balances from the Banking page of every Zoho Books client through the browser extension. Stay signed in to Zoho Books and keep this tab open while it runs.';
+    const heading = el('span', 'Zoho Books bank feeds'); heading.title = 'Bank feeds from Zoho Books'; heading.className = 'panel-line-title'; head.appendChild(heading);
+    if (window.AkrioInfo) head.appendChild(window.AkrioInfo.button('Bank feeds from Zoho Books', panelInfo));
+    else heading.title = panelInfo;
+    const actions = el('div'); actions.className = 'panel-line-actions';
+    const start = el('button', 'Update all clients'); start.type = 'button'; start.title = 'Update all Zoho Books clients'; start.className = 'btn btn-primary btn-sm';
     const stop = el('button', 'Stop'); stop.type = 'button'; stop.className = 'btn btn-outlined btn-sm'; show(stop, false);
     actions.appendChild(stop); actions.appendChild(start);
-    head.appendChild(titles); head.appendChild(actions); panel.appendChild(head);
+    head.appendChild(actions); panel.appendChild(head);
     const status = el('div', '', 'margin-top:10px;font-size:0.78rem;color:#5A6A85;'); show(status, false); panel.appendChild(status);
     const stopBox = el('div', null, 'margin-top:12px;'); show(stopBox, false); panel.appendChild(stopBox);
     const failList = el('div', null, 'margin-top:8px;'); panel.appendChild(failList);
@@ -469,7 +471,7 @@
         stopBox.appendChild(alertBox('bad', 'The update could not start', error.message)); show(stopBox, true);
       } finally {
         show(stop, false);
-        start.disabled = false; start.textContent = 'Update all Zoho clients';
+        start.disabled = false; start.textContent = 'Update all clients';
         if (stoppedBy) { stopBox.appendChild(alertBox('bad', STOP_REASONS[stoppedBy][0], STOP_REASONS[stoppedBy][1])); show(stopBox, true); }
         const notAttempted = Math.max(0, total - done - failed - skipped);
         status.textContent = total
