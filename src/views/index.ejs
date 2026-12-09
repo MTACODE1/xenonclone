@@ -373,6 +373,12 @@ function openAccessPicker(button, popoverId) {
   const room = window.innerHeight - rect.bottom;
   if (room < 420 && rect.top > room) { pop.style.top = 'auto'; pop.style.bottom = (window.innerHeight - rect.top + 6) + 'px'; }
   else { pop.style.bottom = 'auto'; pop.style.top = (rect.bottom + 6) + 'px'; }
+  // Keep the whole picker on screen: the team list shrinks to the space left (it scrolls inside).
+  const list = pop.querySelector('.access-picker-list');
+  if (list) {
+    const space = (pop.style.top === 'auto' ? rect.top : room) - 20;
+    list.style.maxHeight = Math.max(120, Math.min(260, space - (pop.offsetHeight - list.offsetHeight))) + 'px';
+  }
   const search = pop.querySelector('.access-picker-search');
   if (search) { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); }
 }
@@ -421,7 +427,11 @@ document.querySelectorAll('.access-picker-form').forEach(form => {
   });
   refresh();
 });
-window.addEventListener('scroll', () => document.querySelectorAll('.access-picker.open').forEach(p => p.classList.remove('open')), true);
+// Scrolling the page closes the picker (it is fixed in place), but scrolling the team list inside it must not.
+window.addEventListener('scroll', event => {
+  if (event.target instanceof Element && event.target.closest('.access-picker')) return;
+  document.querySelectorAll('.access-picker.open').forEach(p => p.classList.remove('open'));
+}, true);
 
 // Close any open popover when clicking outside it.
 document.addEventListener('click', event => {
