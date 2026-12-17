@@ -402,12 +402,17 @@ async function runSync(tenantId, progressCallback, options = {}) {
     if (failure) throw new Error(failure.message);
   }
 
+  // Only a live answer from Xero proves the client is connected. A cache-only recalculation never asks Xero, so it
+  // keeps the current status (otherwise it would quietly clear "Needs reconnect" from a client Xero refused).
+  const connectionStatus = options.cacheOnly
+    ? ((await getOrganisationByTenantId(tenantId))?.connection_status || 'connected')
+    : 'connected';
   await upsertOrganisation({
     xero_tenant_id: tenantId,
     name: orgInfo.name,
     client_ref: null,
     tag: null,
-    connection_status: 'connected',
+    connection_status: connectionStatus,
     last_synced_at: null,
   });
 
