@@ -14,8 +14,10 @@ const {
   createSyncRun, finishSyncRun, activateSyncRun, getIssuesForRun, getScoringObservationsForRun, registerPeriodView,
   mergeEntityCacheAsync, getCachedEntitiesAsync, getEntityCacheWatermark,
   updateOrganisationCompanyNumber, upsertCompaniesHouseProfile, getCompaniesHouseProfileForOrg,
-  upsertFiledAccountsFromCompaniesHouse, recordFiledAccountsExtraction, getFiledAccountsExtractionsForOrg, getReviewFrom
+  upsertFiledAccountsFromCompaniesHouse, recordFiledAccountsExtraction, getFiledAccountsExtractionsForOrg, getReviewFrom,
+  markOrganisationDisconnected
 } = require('../db/queries');
+const { describeOrgInfoError } = require('./xeroOrgInfoError');
 const {
   fetchCompanyProfile, findCompanyNumberByName, fetchFiledNetAssets, fetchFilingHistory,
   selectFiledAccountsDates, normalizeCompanyNumber,
@@ -347,6 +349,8 @@ async function syncOrganisation(tenantId, progressCallback, options = {}) {
   }
 }
 
+const ORG_INFO_403_RETRY_MS = Math.max(0, Number(process.env.XERO_ORG_INFO_403_RETRY_MS ?? 5000));
+
 async function runSync(tenantId, progressCallback, options = {}) {
   const emit = progressCallback || (() => {});
   const syncActivity = options.syncActivity || (() => {});
@@ -355,36 +359,47 @@ async function runSync(tenantId, progressCallback, options = {}) {
   // 1. Fetch org info
   emit({ step: 'org_info', message: 'Fetching organisation info...' });
   let orgInfo;
-  try {
-    const existingOrg = await getOrganisationByTenantId(tenantId);
-    [orgInfo] = await refreshCachedEntities(
-      existingOrg.id, tenantId, options.runId, 'organisation',
-      () => apiCall(tenantId, async (xero, tid) => {
-      const resp = await xero.accountingApi.getOrganisations(tid);
-        const organisations = resp.body.organisations || [];
-        // The CIS tick-boxes in Xero's Financial Settings are not on the Organisation object; they have their own
-        // endpoint. Kept on the cached organisation so a cache-only recalculation sees them too. A failure here
-        // (e.g. a non-UK organisation) must never fail the sync, so it just leaves the value unknown.
-        if (organisations[0]?.organisationID) {
-          try {
-            const cisResp = await xero.accountingApi.getOrganisationCISSettings(tid, organisations[0].organisationID);
-            organisations[0].cisSettings = journalChecks.cisSettingsFromResponse(cisResp.body);
-          } catch (cisErr) {
-            organisations[0].cisSettings = journalChecks.cisSettingsFromError(cisErr);
-          }
+  const fetchOrgInfo = async () => refreshCachedEntities(
+    (await getOrganisationByTenantId(tenantId)).id, tenantId, options.runId, 'organisation',
+    () => apiCall(tenantId, async (xero, tid) => {
+    const resp = await xero.accountingApi.getOrganisations(tid);
+      const organisations = resp.body.organisations || [];
+      // The CIS tick-boxes in Xero's Financial Settings are not on the Organisation object; they have their own
+      // endpoint. Kept on the cached organisation so a cache-only recalculation sees them too. A failure here
+      // (e.g. a non-UK organisation) must never fail the sync, so it just leaves the value unknown.
+      if (organisations[0]?.organisationID) {
+        try {
+          const cisResp = await xero.accountingApi.getOrganisationCISSettings(tid, organisations[0].organisationID);
+          organisations[0].cisSettings = journalChecks.cisSettingsFromResponse(cisResp.body);
+        } catch (cisErr) {
+          organisations[0].cisSettings = journalChecks.cisSettingsFromError(cisErr);
         }
-        return organisations;
-      }),
-      { ...options, forceFullRefresh: true }
-    );
+      }
+      return organisations;
+    }),
+    { ...options, forceFullRefresh: true }
+  );
+  try {
+    [orgInfo] = await fetchOrgInfo();
   } catch (err) {
-    // xero-node rejects with the raw response for some failures, so err.message can be undefined (6 Nov 2026: eight
-    // clients failed with "undefined" in the second a shared token was refreshed). Say what Xero returned, and mark a
-    // token-refresh race (401) or an unexplained failure as temporary so the job queue retries it.
-    const status = err?.response?.statusCode || err?.statusCode;
-    const detail = err?.message || err?.body?.Detail || err?.body?.Message || (status ? `HTTP ${status}` : 'no error message');
-    const temporary = status === 401 || !err?.message;
-    throw new Error(`Failed to fetch org info: ${detail}${temporary ? ' (temporary, will retry)' : ''}`);
+    let failure = describeOrgInfoError(err);
+    if (failure.accessRevoked) {
+      // Ask once more after a short pause, so a 403 in the moment a shared token is refreshed cannot mark a
+      // healthy client as needing reconnection.
+      await new Promise(resolve => setTimeout(resolve, ORG_INFO_403_RETRY_MS));
+      try {
+        [orgInfo] = await fetchOrgInfo();
+        failure = null;
+      } catch (retryErr) {
+        failure = describeOrgInfoError(retryErr);
+      }
+      if (failure?.accessRevoked) {
+        // Stop showing it as connected (the dashboard then says "Needs reconnect" and offers Reconnect) and stop
+        // the nightly sync asking Xero again. A later successful sync or a reconnect marks it connected again.
+        await markOrganisationDisconnected(tenantId);
+      }
+    }
+    if (failure) throw new Error(failure.message);
   }
 
   await upsertOrganisation({

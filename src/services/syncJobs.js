@@ -14,7 +14,11 @@ const { getPool } = require('../db/mysqlPool');
 
 const listeners = new Map();
 const runners = new Map();
-const MAX_JOBS = Math.max(10, Number(process.env.SYNC_JOB_HISTORY_LIMIT) || 200);
+// Finished jobs are pruned to the newest MAX_JOBS overall, but the newest KEEP_PER_ORG jobs of every client are always
+// kept, so the reason a client's nightly sync failed survives until someone looks (on 17 Dec 2026 ~240 clients synced
+// nightly against a limit of 200, so most failure reasons were deleted by the next morning).
+const MAX_JOBS = Math.max(10, Number(process.env.SYNC_JOB_HISTORY_LIMIT) || 1000);
+const KEEP_PER_ORG = 3;
 const CONCURRENCY = Math.max(1, Number(process.env.SYNC_CONCURRENCY) || 1);
 const JOB_MAX_MS = Math.max(60000, Number(process.env.SYNC_JOB_MAX_MS) || 60 * 60 * 1000);
 let active = 0;
@@ -48,11 +52,14 @@ async function pruneJobs() {
   await getPool().query(`
     DELETE FROM akrio_sync_jobs WHERE id IN (
       SELECT id FROM (
-        SELECT id FROM akrio_sync_jobs WHERE status IN ('succeeded', 'failed', 'cancelled')
-        ORDER BY finished_at DESC LIMIT 18446744073709551615 OFFSET ?
-      ) AS old
+        SELECT id,
+          ROW_NUMBER() OVER (ORDER BY finished_at DESC, id DESC) AS overall_rank,
+          ROW_NUMBER() OVER (PARTITION BY org_id ORDER BY finished_at DESC, id DESC) AS org_rank
+        FROM akrio_sync_jobs WHERE status IN ('succeeded', 'failed', 'cancelled')
+      ) AS ranked
+      WHERE overall_rank > ? AND org_rank > ?
     )
-  `, [MAX_JOBS]);
+  `, [MAX_JOBS, KEEP_PER_ORG]);
 }
 
 async function publish(id) {
@@ -123,6 +130,7 @@ async function drain() {
         UPDATE akrio_sync_jobs SET status = 'failed', error = ?,
           finished_at = CURRENT_TIMESTAMP WHERE id = ?
       `, ['Queued job cannot resume after process restart; enqueue it again safely.', job.id]);
+      console.error(`[syncJobs] job ${job.id} org ${job.org_id} (${job.tenant_id}) failed: queued job cannot resume after restart`);
       await publish(job.id);
       continue;
     }
@@ -162,8 +170,12 @@ async function drain() {
             next_attempt_at = DATE_ADD(NOW(), INTERVAL ? SECOND), progress_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `, [error.message, delaySeconds, job.id]);
+        console.warn(`[syncJobs] job ${job.id} org ${job.org_id} (${job.tenant_id}) failed, retrying in ${delaySeconds}s `
+          + `(attempt ${latest.attempt}/${latest.max_attempts}): ${error.message}`);
         setTimeout(schedule, delaySeconds * 1000 + 25);
       } else {
+        console.error(`[syncJobs] job ${job.id} org ${job.org_id} (${job.tenant_id}) failed `
+          + `(attempt ${latest.attempt}/${latest.max_attempts}): ${error.message}`);
         await getPool().query(`
           UPDATE akrio_sync_jobs SET status = 'failed', error = ?,
             finished_at = CURRENT_TIMESTAMP, progress_at = CURRENT_TIMESTAMP WHERE id = ?

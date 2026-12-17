@@ -56,6 +56,9 @@ const isZohoPage = /^zoho-\d{5,20}$/.test(String(org.freeagent_company_id || '')
       <button type="submit" class="btn btn-primary btn-sm" style="height:28px;padding:0 10px;font-size:0.8rem;">Save</button>
     </div>
   </form>
+  <% if (org.connection_status === 'disconnected') { %>
+    <p class="text-error" style="margin:0;">Needs reconnect: this client is not connected, so it is not synced. Results below are from the last successful sync.</p>
+  <% } %>
   <% if (isStale) { %>
     <p class="text-warning" style="margin:0;">This report is based on stale verified data. The last failed or queued run has not replaced it.</p>
   <% } %>

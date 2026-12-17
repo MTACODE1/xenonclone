@@ -165,6 +165,7 @@
               <% } else { %>
                 <span class="text-muted" style="font-size: 0.7rem;">Not synced</span>
               <% } %>
+              <% if (!isConnected) { %><div class="text-error" style="font-size:0.7rem;" title="Not synced until it is reconnected. The score shown is from the last successful sync.">Needs reconnect</div><% } %>
               <% if (org.isStale) { %><div class="text-warning" style="font-size:0.7rem;">Verified data is stale</div><% } %>
             </td>
             <td>
